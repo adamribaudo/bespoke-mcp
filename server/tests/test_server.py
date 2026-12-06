@@ -11,6 +11,7 @@ async def test_tools_registered():
         "ping", "dump_patch", "list_modules", "get_module", "list_controls", "get_control",
         "set_control", "create_module", "delete_module", "rename_module", "move_module",
         "connect", "disconnect", "transport", "set_tempo", "list_module_types", "get_settings", "reload_bridge",
+        "get_grid", "set_grid", "save_patch",
     } <= names
 
 

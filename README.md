@@ -63,12 +63,18 @@ in seconds (default 2).
 
 `ping`, `dump_patch`, `list_modules`, `list_module_types`, `get_module`, `list_controls`,
 `get_control`, `set_control`, `create_module`, `delete_module`, `rename_module`, `move_module`,
-`connect`, `disconnect`, `get_settings`, `transport`, `set_tempo`, `reload_bridge`, plus a
-`bespoke_primer` prompt.
+`connect`, `disconnect`, `get_settings`, `get_grid`, `set_grid`, `save_patch`, `transport`,
+`set_tempo`, `reload_bridge`, plus a `bespoke_primer` prompt.
 
-On the stock release (M0): only visible controls, without metadata; `connect` replaces an output's
-target and `disconnect` stops the signal but leaves the cable; effects such as `biquad` can't be
-created directly; `list_module_types` and `get_settings` are unavailable.
+`dump_patch` is kept small for Claude's context: by default it shows only connected outputs,
+sliders that differ from their default, grids as their set cells, numbered control families
+(`vel0`, `vel1`, ...) as one list, and leaves out Bespoke's own panels. `controls="all"` and
+`include_internal=True` show the rest.
+
+On the stock release (M0): only visible controls, without metadata or defaults; `connect`
+replaces an output's target and `disconnect` stops the signal but leaves the cable; effects such
+as `biquad` can't be created directly; `list_module_types`, `get_settings`, grids and
+`save_patch` are unavailable.
 
 ## Updating the bridge
 

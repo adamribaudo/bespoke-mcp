@@ -19,18 +19,96 @@ import __main__
 import base64
 import importlib
 import json
+import math
+import re
 import socket
 import sys
 
 import bespoke
 import module
 
-VERSION = "5"
+VERSION = "6"
 IN_PORT = 9001
 REPLY_ADDR = ("127.0.0.1", 9002)
 CHUNK_BYTES = 30000
 ADDRESS = "/mcp"
 NEEDS_M1 = "this needs a Bespoke build with the M1 scripting bindings (see mcp/README.md)"
+# Bespoke's own panels and helpers, which every patch has: left out of dump_patch unless asked for
+INTERNAL_TYPES = {"", "userprefseditor"}  # "": the quick-spawn menu and save panel, which have no type
+# a control family such as tone0..tone31 is shown as one list once it has this many members
+FAMILY_MIN = 4
+FAMILY_NAME = re.compile(r"^(.*?\D)(\d+)$")
+
+
+def compact(value):
+    """A float rounded to 4 significant digits, as an int when whole."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    if not math.isfinite(value):
+        return str(value)
+    if value == 0:
+        return 0
+    rounded = round(value, 3 - int(math.floor(math.log10(abs(value)))))
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def at_default(info):
+    """True for a slider still at its default; False for anything else, including controls with no known default."""
+    if "default" not in info:
+        return False
+    default, value = info["default"], info["value"]
+    return abs(value - default) <= 1e-6 * max(1.0, abs(default))
+
+
+def control_display(info):
+    """The value of a control as a person would read it: option label, bool, text or number."""
+    kind = info.get("type")
+    if kind in ("dropdown", "radio"):
+        for option in info.get("options", []):
+            if option["value"] == info["value"]:
+                return option["label"]
+        return info.get("display", compact(info["value"]))
+    if kind == "checkbox":
+        return bool(info["value"])
+    if kind == "text":
+        return info.get("text", "")
+    return compact(info["value"])
+
+
+def fold_controls(controls, skip=()):
+    """Shorten {name: value}: drop names in skip, and show a numbered family as one list.
+
+    {"tone0": "C", "tone1": "E", ...} becomes {"tone#": ["C", "E", ...]}. A family is kept whole
+    unless every member is in skip.
+    """
+    families = {}
+    for name in controls:
+        match = FAMILY_NAME.match(name)
+        if match:
+            families.setdefault(match.group(1), []).append((int(match.group(2)), name))
+    folded = {name: value for name, value in controls.items() if name not in skip}
+    for prefix, members in families.items():
+        members.sort()
+        indexes = [i for i, _ in members]
+        if len(members) < FAMILY_MIN or indexes != list(range(indexes[0], indexes[0] + len(indexes))):
+            continue
+        for _, name in members:
+            folded.pop(name, None)
+        if all(name in skip for _, name in members):
+            continue
+        key = prefix + "#" if indexes[0] == 0 else f"{prefix}#{indexes[0]}+"
+        folded[key] = [controls[name] for _, name in members]
+    return folded
+
+
+def sparse_grid(grid):
+    cells = [
+        [col, row, compact(value)]
+        for row, values in enumerate(grid["values"])
+        for col, value in enumerate(values)
+        if value
+    ]
+    return {"cols": grid["cols"], "rows": grid["rows"], "cells": cells}
 
 
 def reload_bridge(namespace):
@@ -170,21 +248,51 @@ class Bridge:
             info.pop("max", None)
         return info
 
-    def module_info(self, path, with_controls, include_hidden):
+    def module_controls(self, path, changed_only, include_hidden):
+        """{control name: readable value}; with changed_only, sliders at their default are left out."""
+        values, skip = {}, set()
+        for control in self.control_paths(path, include_hidden):
+            name = control[len(path) + 1:]
+            if not self.m1:
+                entry = self.control_value(control)
+                values[name] = entry.get("text", compact(entry["value"]))
+                continue
+            info = bespoke.get_control_info(control)
+            if info["type"] == "button":
+                continue
+            values[name] = control_display(info)
+            if changed_only and at_default(info):
+                skip.add(name)
+        return fold_controls(values, skip)
+
+    def module_info(self, path, controls, include_hidden, compact_form=False):
+        """One module. controls: "changed", "all" or "none". compact_form leaves out empty outputs and grids."""
         found = self.find_module(path)
-        info = {
-            "path": path,
-            "name": found.get_name(),
-            "x": found.get_position_x(),
-            "y": found.get_position_y(),
-            "targets": list(found.get_targets()),
-        }
+        info = {"path": path}
         if self.m1:
             info["type"] = found.get_type()
-            info["category"] = found.get_category()
-            info["outputs"] = [dict(s) for s in found.get_cable_sources()]
-        if with_controls:
-            info["controls"] = [self.control_value(c) for c in self.control_paths(path, include_hidden)]
+            if not compact_form:
+                info["category"] = found.get_category()
+        info["x"] = compact(found.get_position_x())
+        info["y"] = compact(found.get_position_y())
+        if self.m1:
+            outputs = [dict(s) for s in found.get_cable_sources()]
+            if compact_form:
+                outputs = [o for o in outputs if o["targets"]]
+            if outputs:
+                info["outputs"] = outputs
+        else:
+            info["targets"] = list(found.get_targets())
+        if controls != "none":
+            values = self.module_controls(path, controls == "changed", include_hidden)
+            if values or not compact_form:
+                info["controls"] = values
+        if self.m1:
+            grids = {g["name"]: sparse_grid(g) for g in found.get_grids()}
+            if compact_form:
+                grids = {name: g for name, g in grids.items() if g["cells"]}
+            if grids:
+                info["grids"] = grids
         return info
 
     def outputs(self, source, index):
@@ -216,13 +324,55 @@ class Bridge:
         return types
 
     def op_dump_patch(self, args):
-        with_controls = args.get("include_controls", True)
+        controls = args.get("controls", "changed")
+        if controls not in ("changed", "all", "none"):
+            raise ValueError("controls must be 'changed', 'all' or 'none'")
+        if not self.m1 and controls == "changed":
+            controls = "all"  # the stock API has no defaults to compare against
         include_hidden = args.get("include_hidden", False)
-        modules = [self.module_info(p, with_controls, include_hidden) for p in bespoke.get_modules()]
-        return {"tempo": bespoke.get_tempo(), "api": "m1" if self.m1 else "m0", "modules": modules}
+        include_internal = args.get("include_internal", False)
+        modules, internal = [], []
+        for path in bespoke.get_modules():
+            if self.m1 and not include_internal and self.find_module(path).get_type() in INTERNAL_TYPES:
+                internal.append(path)
+                continue
+            modules.append(self.module_info(path, controls, include_hidden, compact_form=True))
+        dump = {"tempo": compact(bespoke.get_tempo()), "api": "m1" if self.m1 else "m0", "controls": controls, "modules": modules}
+        if internal:
+            dump["internal_modules_left_out"] = internal
+        return dump
 
     def op_get_module(self, args):
-        return self.module_info(args["path"], True, args.get("include_hidden", False))
+        return self.module_info(args["path"], "all", args.get("include_hidden", False))
+
+    def op_get_grid(self, args):
+        self.require_m1()
+        grids = {g["name"]: sparse_grid(g) for g in self.find_module(args["path"]).get_grids()}
+        if not args.get("grid"):
+            return grids
+        if args["grid"] not in grids:
+            raise KeyError(f"{args['path']} has no grid '{args['grid']}' (grids: {', '.join(grids) or 'none'})")
+        return grids[args["grid"]]
+
+    def op_set_grid(self, args):
+        """Set cells [[col, row, value], ...]; clear=True zeroes the rest of the grid first."""
+        self.require_m1()
+        found, name = self.find_module(args["path"]), args["grid"]
+        if args.get("clear"):
+            current = next((g for g in found.get_grids() if g["name"] == name), None)
+            if current is None:
+                raise KeyError(f"{args['path']} has no grid '{name}'")
+            for row, values in enumerate(current["values"]):
+                for col, value in enumerate(values):
+                    if value:
+                        found.set_grid_cell(name, col, row, 0.0)
+        for col, row, value in args.get("cells", []):
+            found.set_grid_cell(name, int(col), int(row), float(value))
+        return self.op_get_grid({"path": args["path"], "grid": name})
+
+    def op_save_patch(self, args):
+        self.require_m1()
+        return {"saving_to": bespoke.save_patch(args.get("path") or "")}
 
     def op_list_controls(self, args):
         self.find_module(args["path"])

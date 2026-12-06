@@ -71,7 +71,7 @@ def test_garbage_and_foreign_addresses(bridge):
 def test_large_reply_is_chunked(bridge):
     for _ in range(400):
         bridge.patch.add("oscillator", controls={f"param{j}": float(j) for j in range(10)})
-    datagrams = bridge.handle(request_text("dump_patch"))
+    datagrams = bridge.handle(request_text("dump_patch", {"controls": "all"}))
     assert len(datagrams) > 1
     assert all(len(d) < 60000 for d in datagrams)
     assert len(reply(datagrams)["result"]["modules"]) == 403
@@ -131,17 +131,72 @@ def test_fan_out_and_single_disconnect(bridge):
 
 
 def test_dump_has_types_outputs_and_hidden_controls(bridge):
-    osc = bridge.patch.add("oscillator", 5, 6, controls={"pw": 0.5, "secret": 1.0})
+    osc = bridge.patch.add("oscillator", 5, 6, controls={"pw": 0.5, "detune": 0.0, "secret": 1.0})
     bridge.patch.hidden.add("oscillator~secret")
     osc.add_cable(0, "output")
+    bridge.patch.controls["oscillator~pw"] = 0.25
     dump = result(bridge, "dump_patch")
     entry = next(m for m in dump["modules"] if m["path"] == "oscillator")
-    assert entry["type"] == "oscillator" and entry["category"] == "synth"
+    assert entry["type"] == "oscillator" and (entry["x"], entry["y"]) == (5, 6)
     assert entry["outputs"] == [{"index": 0, "type": "audio", "targets": ["output"]}]
-    assert [c["path"] for c in entry["controls"]] == ["oscillator~pw"]
+    assert entry["controls"] == {"pw": 0.25}  # detune is at its default, secret is hidden
+    everything = result(bridge, "dump_patch", {"controls": "all", "include_hidden": True})
+    entry = next(m for m in everything["modules"] if m["path"] == "oscillator")
+    assert entry["controls"] == {"pw": 0.25, "detune": 0, "secret": 1}
     hidden = result(bridge, "list_controls", {"path": "oscillator", "include_hidden": True})
-    assert [c["path"] for c in hidden] == ["oscillator~pw", "oscillator~secret"]
-    assert hidden[1]["showing"] is False
+    assert [c["path"] for c in hidden] == ["oscillator~pw", "oscillator~detune", "oscillator~secret"]
+    assert hidden[2]["showing"] is False
+
+
+def test_dump_leaves_out_unchanged_controls_and_empty_outputs(bridge):
+    bridge.patch.add("lfo", controls={"rate": 1.0})  # untouched, unconnected
+    entry = next(m for m in result(bridge, "dump_patch")["modules"] if m["path"] == "lfo")
+    assert entry == {"path": "lfo", "type": "lfo", "x": 0, "y": 0}
+    full = result(bridge, "get_module", {"path": "lfo"})
+    assert full["controls"] == {"rate": 1} and full["outputs"][0]["targets"] == []
+    assert full["category"] == "modulator"
+
+
+def test_dump_shows_labels_and_folds_numbered_families(bridge):
+    seq = bridge.patch.add("notesequencer", controls={f"vel{i}": 100.0 for i in range(8)})
+    for i in range(8):
+        path = f"notesequencer~mode{i}"
+        bridge.patch.controls[path] = 1.0
+        bridge.patch.kinds[path] = ("radio", 0.0, 5.0)
+    bridge.patch.controls["notesequencer~vel3"] = 50.0
+    seq.grids["notegrid"] = [[0.0] * 8 for _ in range(4)]
+    seq.grids["notegrid"][2][5] = 0.75
+    seq.grids["velocitygrid"] = [[0.0] * 8]
+    entry = next(m for m in result(bridge, "dump_patch")["modules"] if m["path"] == "notesequencer")
+    assert entry["controls"] == {"vel#": [100, 100, 100, 50, 100, 100, 100, 100], "mode#": ["lp"] * 8}
+    assert entry["grids"] == {"notegrid": {"cols": 8, "rows": 4, "cells": [[5, 2, 0.75]]}}  # empty grids left out
+
+
+def test_grids_read_and_write(bridge):
+    seq = bridge.patch.add("notesequencer", controls={})
+    seq.grids["notegrid"] = [[0.0] * 4 for _ in range(3)]
+    seq.grids["notegrid"][0][0] = 1.0
+    out = result(bridge, "set_grid", {"path": "notesequencer", "grid": "notegrid", "cells": [[1, 2, 1], [3, 1, 0.5]]})
+    assert out["cells"] == [[0, 0, 1], [3, 1, 0.5], [1, 2, 1]]
+    out = result(bridge, "set_grid", {"path": "notesequencer", "grid": "notegrid", "cells": [[2, 2, 1]], "clear": True})
+    assert out["cells"] == [[2, 2, 1]]
+    assert set(result(bridge, "get_grid", {"path": "notesequencer"})) == {"notegrid"}
+    missing = call(bridge, "get_grid", {"path": "notesequencer", "grid": "nope"})
+    assert missing["ok"] is False and "grids: notegrid" in missing["error"]
+
+
+def test_save_patch(bridge):
+    unsaved = call(bridge, "save_patch")
+    assert unsaved["ok"] is False and "not been saved" in unsaved["error"]
+    assert result(bridge, "save_patch", {"path": "jam"}) == {"saving_to": "jam"}
+    bridge.patch.save_path = "C:/patches/jam.bsk"
+    assert result(bridge, "save_patch") == {"saving_to": "C:/patches/jam.bsk"}
+
+
+def test_compact_numbers():
+    import bespoke_mcp_bridge as b
+
+    assert [b.compact(v) for v in (0.0, 1.0, 0.123456, 1234.5678, -0.000123456, True)] == [0, 1, 0.1235, 1235, -0.0001235, True]
 
 
 def test_settings(bridge):
@@ -175,7 +230,7 @@ def test_m0_reports_missing_bindings(bridge_m0):
 
 def test_reload_swaps_in_fresh_bridge(bridge):
     old = bridge.instance
-    assert result(bridge, "reload") == {"scheduled": True, "running": "5"}
+    assert result(bridge, "reload") == {"scheduled": True, "running": "6"}
     assert bridge.instance is old  # nothing changes until Bespoke's next poll
     bridge.run_scheduled()
     assert bridge.instance is not old and old.sock.fileno() == -1

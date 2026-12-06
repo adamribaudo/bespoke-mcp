@@ -103,6 +103,7 @@ class FakeModule:
         self.patch, self.name, self.type, self.x, self.y = patch, name, type_name, x, y
         self.cables: list[list[str]] = [[] for _ in range(outputs)]
         self.settings = {"enabled": True}
+        self.grids: dict[str, list[list[float]]] = {}  # name -> values[row][col]
 
     # -- stock (M0) API --
     def get_name(self):
@@ -171,6 +172,14 @@ class FakeModule:
     def get_settings(self):
         return dict(self.settings)
 
+    def get_grids(self):
+        return [{"name": n, "cols": len(v[0]), "rows": len(v), "values": [list(r) for r in v]} for n, v in self.grids.items()]
+
+    def set_grid_cell(self, name, col, row, value):
+        if name not in self.grids:
+            raise KeyError(f"{self.name} has no grid '{name}'")
+        self.grids[name][row][col] = value
+
 
 class FakePatch:
     def __init__(self, m1: bool = True):
@@ -178,6 +187,9 @@ class FakePatch:
         self.modules: dict[str, FakeModule] = {}
         self.controls: dict[str, float] = {}
         self.kinds: dict[str, tuple[str, float, float]] = {}
+        self.defaults: dict[str, float] = {}  # slider defaults; set by add()
+        self.saved: list[str] = []
+        self.save_path = ""
         self.hidden: set[str] = set()
         self.texts: dict[str, str] = {}
         self.output: list[str] = []
@@ -205,12 +217,13 @@ class FakePatch:
         self.modules[mod.name] = mod
         for key, value in (controls if controls is not None else {"volume": 0.5}).items():
             self.controls[f"{mod.name}~{key}"] = value
+            self.defaults[f"{mod.name}~{key}"] = value
         return mod
 
     def rename(self, mod: FakeModule, name: str):
         new = self.unique(name)
         del self.modules[mod.name]
-        for table in (self.controls, self.kinds):
+        for table in (self.controls, self.kinds, self.defaults):
             for path in [p for p in table if p.startswith(mod.name + "~")]:
                 table[new + path[len(mod.name):]] = table.pop(path)
         mod.name = new
@@ -229,6 +242,8 @@ class FakePatch:
                 "display": str(self.controls[path]), "showing": path not in self.hidden}
         if kind == "radio":
             info["options"] = RADIO_OPTIONS
+        if kind in ("float", "int") and path in self.defaults:
+            info["default"] = self.defaults[path]
         return info
 
     def set_control(self, path, value):
@@ -252,8 +267,17 @@ class FakePatch:
                 path = f"{chain.name}~{type_name}~{key}"
                 self.controls[path] = value
                 self.kinds[path] = (kind, lo, hi)
+                self.defaults[path] = value
             return chain
         return self.add(type_name, x, y, name=name or None)
+
+    def save_patch(self, path=""):
+        if not path:
+            if not self.save_path:
+                raise ValueError("this patch has not been saved yet; give a file name")
+            path = self.save_path
+        self.saved.append(path)
+        return path
 
     # -- the three Python modules Bespoke embeds --
 
@@ -274,6 +298,7 @@ class FakePatch:
             api.get_control_info = self.control_info
             api.set_control = self.set_control
             api.set_control_label = self.set_control_label
+            api.save_patch = self.save_patch
         return api
 
     def module_api(self):

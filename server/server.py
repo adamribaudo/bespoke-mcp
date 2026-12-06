@@ -8,7 +8,7 @@ Run with:  uv --directory mcp/server run server.py
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -22,6 +22,13 @@ Paths: a module's path is its name (e.g. "oscillator", "filter2"); modules insid
 container are "prefab~oscillator". A control's path is "<module path>~<control name>", e.g.
 "oscillator~pw", "transport~tempo". Paths are name-based, so renaming a module changes them.
 
+Reading a patch: dump_patch gives every module with its type, position, connected outputs and
+the controls that differ from their defaults (sliders still at their default are left out;
+checkboxes and dropdowns are always shown). Numbered families are folded into one list:
+"vel#": [...] stands for vel0, vel1, ... Values are readable: option labels for dropdowns,
+true/false for checkboxes. Bespoke's own panels (settings, save panel) are left out. Use
+get_module or list_controls for everything about one module, including defaults and ranges.
+
 Cables: each module has outputs ("cable sources") numbered from 0, each with a type: audio,
 note, pulse, modulator... Audio goes to audio modules, notes to instruments/synths; modulators
 (lfo, envelope) and pulse sources target a *control* path such as "filter~biquad~F". One output
@@ -33,10 +40,19 @@ note source (notesequencer, keyboarddisplay, a script). Signal chains end at "ou
 effectchain holding a biquad, whose controls are "<chain>~biquad~F" (cutoff), "~Q", "~type".
 A new lfo's low/high start equal to the target's value, so set them to get any movement.
 
+Grids: sequencers keep their pattern in grids, shown in dump_patch as sparse [col, row, value]
+cells. In a notesequencer's "notegrid", col is the step, row is the pitch counted up from the
+bottom (scale degrees when notemode is "scale", starting at the "octave" control), and value
+is the note length as a fraction of the step; each step holds one note, so setting a cell
+replaces the step's note. Its "velocitygrid" has one row: velocity 0-1 per step. The step
+count is the "length" control; the hidden tone# controls name each step's pitch (list_controls
+with include_hidden). Write patterns with set_grid (clear=True to start from empty).
+
 Workflow: ping (tells you the api level), dump_patch to see what exists, list_module_types to
 find a type, then create, connect and set controls. list_controls gives each control's type,
 range, current display value and, for dropdowns, the option labels; set_control accepts a number
-or an option label. Values are in the control's own units (Hz, seconds, 0-1 levels).
+or an option label. Values are in the control's own units (Hz, seconds, 0-1 levels). Changes are
+live but not saved: save_patch writes the patch file when the user wants to keep them.
 """
 
 mcp = MCPServer("bespoke", instructions=PRIMER)
@@ -64,9 +80,17 @@ async def reload_bridge() -> dict:
 
 
 @mcp.tool()
-async def dump_patch(include_controls: bool = True, include_hidden: bool = False) -> dict:
-    """Every module with its type, position, outputs (typed cables) and control values."""
-    return await _call("dump_patch", include_controls=include_controls, include_hidden=include_hidden)
+async def dump_patch(
+    controls: Literal["changed", "all", "none"] = "changed",
+    include_hidden: bool = False,
+    include_internal: bool = False,
+) -> dict:
+    """Every module: type, position, connected outputs, controls and grid cells.
+
+    controls="changed" (default) leaves out sliders at their default value; "all" lists every
+    control; "none" gives just the modules and cables. include_internal adds Bespoke's own panels.
+    """
+    return await _call("dump_patch", controls=controls, include_hidden=include_hidden, include_internal=include_internal)
 
 
 @mcp.tool()
@@ -145,6 +169,24 @@ async def disconnect(source: str, source_index: int = 0, target: str | None = No
 async def get_settings(module: str) -> dict:
     """A module's settings (its settings menu, e.g. voice limits), read-only."""
     return await _call("get_settings", path=module)
+
+
+@mcp.tool()
+async def get_grid(module: str, grid: str | None = None) -> dict:
+    """A module's grids (step patterns) as {cols, rows, cells: [[col, row, value], ...]} for the set cells; one grid if named."""
+    return await _call("get_grid", path=module, grid=grid)
+
+
+@mcp.tool()
+async def set_grid(module: str, grid: str, cells: list[list[float]], clear: bool = False) -> dict:
+    """Set grid cells, each [col, row, value] (value 0 clears a cell). clear=True empties the grid first. Returns the grid."""
+    return await _call("set_grid", path=module, grid=grid, cells=cells, clear=clear)
+
+
+@mcp.tool()
+async def save_patch(name: str | None = None) -> dict:
+    """Save the patch: over its current file, or as `name` (a bare name goes in Bespoke's savestate folder). Returns the file path."""
+    return await _call("save_patch", path=name)
 
 
 @mcp.tool()
