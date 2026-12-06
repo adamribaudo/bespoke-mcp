@@ -1,0 +1,381 @@
+"""Test doubles: a fake Bespoke patch, and a loader that runs mcp/bridge.py the way Bespoke does.
+
+``load_bridge`` reproduces ScriptModule::RunScript's line instrumentation and FixUpCode's textual
+rewriting (Source/ScriptModule.cpp), so a bridge edit that would break inside Bespoke breaks here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import sys
+import types
+from pathlib import Path
+
+import pytest
+from pythonosc.osc_message import OscMessage
+
+BRIDGE_PATH = Path(__file__).resolve().parents[2] / "bridge.py"
+SCRIPT_INDEX = 0
+SCRIPT_PREFIX = "script"  # GetMethodPrefix(): module path with "~" removed
+THIS_NAME = f"me__{SCRIPT_INDEX}"
+
+
+# ---- mirror of Source/ScriptModule.cpp -------------------------------------------------------
+
+def _first_last(line: str) -> tuple[str, str]:
+    stripped = line.replace(" ", "")
+    return (stripped[:1], stripped[-1:]) if stripped else ("", "")
+
+
+def _should_instrument(prior: str, line: str) -> bool:
+    if not line.strip(" "):
+        return False
+    first, last = _first_last(prior)
+    if first == "@" or last == ",":
+        return False
+    first, last = _first_last(line)
+    if first in ("@", "#"):
+        return False
+    if last == ":" and ("else" in line or "elif" in line or "except" in line):
+        return False
+    return True
+
+
+def _replace_identifier(code: str, old: str, new: str) -> str:
+    out, pos = [], 0
+    while True:
+        found = code.find(old, pos)
+        if found < 0:
+            out.append(code[pos:])
+            return "".join(out)
+        prev = code[found - 1] if found > 0 else " "
+        starts = not (prev.isalnum() or prev in ("_", "."))
+        out.append(code[pos:found])
+        out.append(new if starts else old)
+        pos = found + len(old)
+
+
+def fix_up_code(code: str) -> str:
+    for handler in ("on_pulse", "on_note", "on_grid_button", "on_osc", "on_midi", "on_sysex",
+                    "on_ableton_grid_control", "update_ableton_grid_leds"):
+        code = _replace_identifier(code, handler + "(", f"{handler}__{SCRIPT_PREFIX}(")
+    code = _replace_identifier(code, "this.", THIS_NAME + ".")
+    return _replace_identifier(code, "me.", THIS_NAME + ".")
+
+
+def instrument(code: str) -> str:
+    lines = code.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        if _should_instrument(lines[i - 1] if i > 0 else "", line):
+            indent = line[: len(line) - len(line.lstrip(" "))]
+            out.append(f"{indent}me.highlight_line({i},{SCRIPT_INDEX})               ###instrumentation###")
+        out.append(line)
+    return fix_up_code("\n".join(out) + "\n")
+
+
+def osc_to_handler_call(dgram: bytes) -> str:
+    """ScriptModule::oscMessageReceived: address + ' ' + each arg, pasted into source text."""
+    msg = OscMessage(dgram)
+    text = msg.address
+    for arg in msg.params:
+        text += " " + str(arg)
+    return fix_up_code(f'on_osc("{text}")')
+
+
+# ---- fake patch ------------------------------------------------------------------------------
+
+EFFECTS = {"biquad": {"F": (4000.0, "float", 10.0, 4000.0), "type": (1.0, "radio", 0.0, 5.0)}}
+MODULE_TYPES = [
+    {"name": "oscillator", "category": "synth", "effect": False, "experimental": False},
+    {"name": "lfo", "category": "modulator", "effect": False, "experimental": False},
+    {"name": "effectchain", "category": "audio", "effect": False, "experimental": False},
+    {"name": "biquad", "category": "audio", "effect": True, "experimental": False},
+]
+RADIO_OPTIONS = [{"label": "lp", "value": 1}, {"label": "hp", "value": 2}, {"label": "bp", "value": 3}]
+
+
+class FakeModule:
+    def __init__(self, patch: "FakePatch", name: str, type_name: str, x: float = 0, y: float = 0, outputs: int = 1):
+        self.patch, self.name, self.type, self.x, self.y = patch, name, type_name, x, y
+        self.cables: list[list[str]] = [[] for _ in range(outputs)]
+        self.settings = {"enabled": True}
+
+    # -- stock (M0) API --
+    def get_name(self):
+        return self.name
+
+    def get_position_x(self):
+        return self.x
+
+    def get_position_y(self):
+        return self.y
+
+    def set_position(self, x, y):
+        self.x, self.y = x, y
+
+    def get_targets(self):
+        return [t for cables in self.cables for t in cables]
+
+    def set_target(self, index_or_target, target=None):
+        # PatchCableSource::SetTarget: an unknown/empty target only clears receivers; the cable stays
+        if target is None:
+            index_or_target, target = 0, index_or_target
+        if index_or_target < len(self.cables) and self.patch.exists(target):
+            self.cables[index_or_target] = [target]
+
+    def set_name(self, name):
+        self.patch.rename(self, name)
+
+    def delete(self):
+        self.patch.delete(self)
+
+    # -- M1 bindings --
+    def get_path(self):
+        return self.name
+
+    def get_type(self):
+        return self.type
+
+    def get_category(self):
+        return next((t["category"] for t in MODULE_TYPES if t["name"] == self.type), "other")
+
+    def get_cable_sources(self):
+        kind = "modulator" if self.type == "lfo" else "audio"
+        return [{"index": i, "type": kind, "targets": list(c)} for i, c in enumerate(self.cables)]
+
+    def _source(self, index):
+        if not 0 <= index < len(self.cables):
+            raise IndexError(f"{self.name} has no cable source {index}")
+        return self.cables[index]
+
+    def add_cable(self, index, target):
+        cables = self._source(index)
+        if not self.patch.exists(target):
+            raise KeyError(f"no module or control at path '{target}'")
+        if target not in cables:
+            cables.append(target)
+
+    def remove_cable(self, index, target):
+        cables = self._source(index)
+        if target not in cables:
+            raise KeyError(f"{self.name} output {index} has no cable to '{target}'")
+        cables.remove(target)
+
+    def clear_cables(self, index):
+        self._source(index).clear()
+
+    def get_settings(self):
+        return dict(self.settings)
+
+
+class FakePatch:
+    def __init__(self, m1: bool = True):
+        self.m1 = m1
+        self.modules: dict[str, FakeModule] = {}
+        self.controls: dict[str, float] = {}
+        self.kinds: dict[str, tuple[str, float, float]] = {}
+        self.hidden: set[str] = set()
+        self.texts: dict[str, str] = {}
+        self.output: list[str] = []
+        self.osc_port: int | None = None
+        self.add("transport", controls={"tempo": 120.0})
+        self.add("output", controls={"volume": 1.0})
+        self.add("script", controls={})
+
+    def exists(self, path: str) -> bool:
+        return path in self.modules or path in self.controls
+
+    def unique(self, base: str) -> str:
+        if base not in self.modules:
+            return base
+        n = 2
+        while f"{base}{n}" in self.modules:
+            n += 1
+        return f"{base}{n}"
+
+    def add(self, type_name: str, x=0, y=0, controls=None, name=None) -> FakeModule:
+        mod = FakeModule(self, self.unique(name or type_name), type_name, x, y)
+        self.modules[mod.name] = mod
+        for key, value in (controls if controls is not None else {"volume": 0.5}).items():
+            self.controls[f"{mod.name}~{key}"] = value
+        return mod
+
+    def rename(self, mod: FakeModule, name: str):
+        new = self.unique(name)
+        del self.modules[mod.name]
+        for table in (self.controls, self.kinds):
+            for path in [p for p in table if p.startswith(mod.name + "~")]:
+                table[new + path[len(mod.name):]] = table.pop(path)
+        mod.name = new
+        self.modules[new] = mod
+
+    def delete(self, mod: FakeModule):
+        del self.modules[mod.name]
+        for path in [p for p in self.controls if p.startswith(mod.name + "~")]:
+            del self.controls[path]
+
+    def control_info(self, path):
+        if path not in self.controls:
+            raise KeyError(f"no control at path '{path}'")
+        kind, lo, hi = self.kinds.get(path, ("float", 0.0, 1.0))
+        info = {"path": path, "type": kind, "value": self.controls[path], "min": lo, "max": hi,
+                "display": str(self.controls[path]), "showing": path not in self.hidden}
+        if kind == "radio":
+            info["options"] = RADIO_OPTIONS
+        return info
+
+    def set_control(self, path, value):
+        self.control_info(path)
+        self.controls[path] = value
+        return value
+
+    def set_control_label(self, path, label):
+        for option in self.control_info(path).get("options", []):
+            if option["label"] == label:
+                return self.set_control(path, float(option["value"]))
+        raise ValueError(f"'{label}' is not an option of {path}")
+
+    def spawn(self, type_name, x, y, name=""):
+        known = {t["name"]: t for t in MODULE_TYPES}
+        if type_name not in known:
+            raise ValueError(f"unknown module type '{type_name}'")
+        if known[type_name]["effect"]:
+            chain = self.add("effectchain", x, y, controls={"volume": 1.0}, name=name or None)
+            for key, (value, kind, lo, hi) in EFFECTS[type_name].items():
+                path = f"{chain.name}~{type_name}~{key}"
+                self.controls[path] = value
+                self.kinds[path] = (kind, lo, hi)
+            return chain
+        return self.add(type_name, x, y, name=name or None)
+
+    # -- the three Python modules Bespoke embeds --
+
+    def bespoke_api(self):
+        def get_controls(path, include_hidden=False):
+            return [p for p in self.controls if p.startswith(path + "~") and (include_hidden or p not in self.hidden)]
+
+        api = types.SimpleNamespace(
+            get_modules=lambda: list(self.modules),
+            get_controls=get_controls if self.m1 else (lambda path: get_controls(path)),
+            get_tempo=lambda: self.controls["transport~tempo"],
+            get_measure=lambda: 3,
+            get_measure_time=lambda: 3.25,
+            get_time_sig_ratio=lambda: 1.0,
+        )
+        if self.m1:
+            api.get_module_types = lambda: list(MODULE_TYPES)
+            api.get_control_info = self.control_info
+            api.set_control = self.set_control
+            api.set_control_label = self.set_control_label
+        return api
+
+    def module_api(self):
+        api = types.SimpleNamespace(
+            get=lambda path: self.modules.get(path),
+            create=lambda type_name, x, y: self.add(type_name, x, y),
+        )
+        if self.m1:
+            api.spawn = self.spawn
+        return api
+
+    def me_api(self):
+        patch = self
+
+        class Me:
+            def me(self):
+                return self
+
+            def highlight_line(self, line, index):
+                pass
+
+            def get(self, path):
+                return patch.controls.get(path, 0.0)
+
+            def set(self, path, value):
+                if path in patch.controls:
+                    patch.controls[path] = value
+
+            def get_text(self, path):
+                return patch.texts.get(path, "")
+
+            def set_text(self, path, text):
+                if path in patch.texts:
+                    patch.texts[path] = text
+
+            def output(self, obj):
+                patch.output.append(str(obj))
+
+            def connect_osc_input(self, port):
+                patch.osc_port = port
+
+        return Me()
+
+
+class LoadedBridge:
+    def __init__(self, patch: FakePatch, namespace: dict):
+        self.patch, self.ns = patch, namespace
+
+    def deliver(self, dgram: bytes) -> None:
+        """What Bespoke does with an incoming OSC datagram."""
+        exec(osc_to_handler_call(dgram), self.ns)
+
+    def handle(self, text: str) -> list[bytes]:
+        return self.ns["_mcp_handle"](text)
+
+
+def load_bridge(patch: FakePatch, monkeypatch) -> LoadedBridge:
+    monkeypatch.setitem(sys.modules, "bespoke", patch.bespoke_api())
+    monkeypatch.setitem(sys.modules, "module", patch.module_api())
+    namespace = {THIS_NAME: patch.me_api()}
+    code = instrument(BRIDGE_PATH.read_text(encoding="utf-8"))
+    exec(compile(code, "bridge.py (instrumented)", "exec"), namespace)
+    return LoadedBridge(patch, namespace)
+
+
+@pytest.fixture
+def patch() -> FakePatch:
+    return FakePatch(m1=True)
+
+
+@pytest.fixture
+def bridge(patch, monkeypatch) -> LoadedBridge:
+    """The bridge on a Bespoke build with the M1 bindings."""
+    loaded = load_bridge(patch, monkeypatch)
+    yield loaded
+    loaded.ns["_mcp_sock"].close()
+
+
+@pytest.fixture
+def bridge_m0(monkeypatch) -> LoadedBridge:
+    """The bridge on the stock Bespoke release."""
+    loaded = load_bridge(FakePatch(m1=False), monkeypatch)
+    yield loaded
+    loaded.ns["_mcp_sock"].close()
+
+
+def free_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _FakeBespokeProtocol(asyncio.DatagramProtocol):
+    def __init__(self, bridge: LoadedBridge):
+        self.bridge = bridge
+
+    def datagram_received(self, data, addr):
+        self.bridge.deliver(data)
+
+
+@pytest.fixture
+async def fake_bespoke(bridge):
+    """The loaded bridge, listening for OSC on a free port and replying to another free port."""
+    bridge_port, reply_port = free_udp_port(), free_udp_port()
+    bridge.ns["_MCP_REPLY_ADDR"] = ("127.0.0.1", reply_port)
+    transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+        lambda: _FakeBespokeProtocol(bridge), local_addr=("127.0.0.1", bridge_port)
+    )
+    yield bridge, bridge_port, reply_port
+    transport.close()

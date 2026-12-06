@@ -1,0 +1,84 @@
+"""BridgeClient over real UDP sockets, against the bridge running in a fake Bespoke."""
+
+import asyncio
+import base64
+import json
+
+import pytest
+
+from bridge_client import BridgeClient, BridgeError, BridgeTimeout
+from conftest import free_udp_port
+
+
+async def test_round_trip(fake_bespoke):
+    bridge, bridge_port, reply_port = fake_bespoke
+    client = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
+    try:
+        assert (await client.call("ping"))["api"] == "m1"
+        created = await client.call("create_module", {"type": "oscillator", "x": 0, "y": 0})
+        assert created == {"path": "oscillator", "type": "oscillator"}
+        assert "oscillator" in await client.call("get_modules")
+    finally:
+        client.close()
+
+
+async def test_bridge_error_raises(fake_bespoke):
+    bridge, bridge_port, reply_port = fake_bespoke
+    client = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
+    try:
+        with pytest.raises(BridgeError, match="no module at path"):
+            await client.call("delete_module", {"path": "ghost"})
+        assert await client.call("ping")  # still alive after an error
+    finally:
+        client.close()
+
+
+async def test_chunked_reply_reassembled(fake_bespoke):
+    bridge, bridge_port, reply_port = fake_bespoke
+    for _ in range(300):
+        bridge.patch.add("oscillator", controls={f"p{j}": 0.5 for j in range(12)})
+    client = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
+    try:
+        dump = await client.call("dump_patch")
+        assert len(dump["modules"]) == 303
+    finally:
+        client.close()
+
+
+async def test_concurrent_calls(fake_bespoke):
+    bridge, bridge_port, reply_port = fake_bespoke
+    client = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
+    try:
+        results = await asyncio.gather(*(client.call("get_control", {"path": "transport~tempo"}) for _ in range(20)))
+        assert all(r["value"] == 120.0 for r in results)
+    finally:
+        client.close()
+
+
+async def test_timeout_explains_likely_causes():
+    client = BridgeClient(bridge_port=free_udp_port(), reply_port=free_udp_port(), timeout=0.2)
+    try:
+        with pytest.raises(BridgeTimeout, match="allow list"):
+            await client.call("ping")
+    finally:
+        client.close()
+
+
+async def test_out_of_order_and_stray_chunks():
+    client = BridgeClient(reply_port=free_udp_port())
+    future = asyncio.get_running_loop().create_future()
+    from bridge_client import _Pending
+
+    client._pending[5] = _Pending(future)
+    body = json.dumps({"id": 5, "ok": True, "result": "x" * 100}).encode()
+    halves = [body[:50], body[50:]]
+
+    def chunk(seq, req_id=5):
+        return json.dumps({"id": req_id, "seq": seq, "total": 2, "data": base64.b64encode(halves[seq]).decode()}).encode()
+
+    client._on_datagram(b"not json")
+    client._on_datagram(chunk(0, req_id=99))  # nobody waiting for 99
+    client._on_datagram(chunk(1))
+    assert not future.done()
+    client._on_datagram(chunk(0))
+    assert future.result()["result"] == "x" * 100
