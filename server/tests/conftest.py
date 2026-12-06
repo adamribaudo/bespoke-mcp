@@ -1,7 +1,8 @@
-"""Test doubles: a fake Bespoke patch, and a loader that runs mcp/bridge.py the way Bespoke does.
+"""Test doubles: a fake Bespoke patch, and a loader that runs the bridge the way Bespoke does.
 
-``load_bridge`` reproduces ScriptModule::RunScript's line instrumentation and FixUpCode's textual
-rewriting (Source/ScriptModule.cpp), so a bridge edit that would break inside Bespoke breaks here.
+``load_bridge`` runs mcp/bridge_stub.py through a reproduction of ScriptModule::RunScript's line
+instrumentation and FixUpCode's textual rewriting (Source/ScriptModule.cpp), so a stub edit that
+would break inside Bespoke breaks here. The stub then imports mcp/bespoke_mcp_bridge.py.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ from pathlib import Path
 import pytest
 from pythonosc.osc_message import OscMessage
 
-BRIDGE_PATH = Path(__file__).resolve().parents[2] / "bridge.py"
+MCP_DIR = Path(__file__).resolve().parents[2]
+STUB_PATH = MCP_DIR / "bridge_stub.py"
 SCRIPT_INDEX = 0
 SCRIPT_PREFIX = "script"  # GetMethodPrefix(): module path with "~" removed
 THIS_NAME = f"me__{SCRIPT_INDEX}"
@@ -180,6 +182,7 @@ class FakePatch:
         self.texts: dict[str, str] = {}
         self.output: list[str] = []
         self.osc_port: int | None = None
+        self.scheduled: list[tuple[float, str]] = []
         self.add("transport", controls={"tempo": 120.0})
         self.add("output", controls={"volume": 1.0})
         self.add("script", controls={})
@@ -310,6 +313,9 @@ class FakePatch:
             def connect_osc_input(self, port):
                 patch.osc_port = port
 
+            def schedule_call(self, delay, method):
+                patch.scheduled.append((delay, method))
+
         return Me()
 
 
@@ -321,16 +327,29 @@ class LoadedBridge:
         """What Bespoke does with an incoming OSC datagram."""
         exec(osc_to_handler_call(dgram), self.ns)
 
+    @property
+    def instance(self):
+        return self.ns["_mcp_bridge"]
+
     def handle(self, text: str) -> list[bytes]:
-        return self.ns["_mcp_handle"](text)
+        return self.instance.handle(text)
+
+    def run_scheduled(self) -> None:
+        """What ScriptModule::Poll does with calls queued by schedule_call."""
+        while self.patch.scheduled:
+            _, method = self.patch.scheduled.pop(0)
+            exec(fix_up_code(method), self.ns)
 
 
 def load_bridge(patch: FakePatch, monkeypatch) -> LoadedBridge:
     monkeypatch.setitem(sys.modules, "bespoke", patch.bespoke_api())
     monkeypatch.setitem(sys.modules, "module", patch.module_api())
     namespace = {THIS_NAME: patch.me_api()}
-    code = instrument(BRIDGE_PATH.read_text(encoding="utf-8"))
-    exec(compile(code, "bridge.py (instrumented)", "exec"), namespace)
+    stub = STUB_PATH.read_text(encoding="utf-8").replace("__MCP_DIR__", str(MCP_DIR))
+    code = instrument(stub)
+    namespace["__stub_code__"] = code
+    exec(compile(code, "bridge_stub.py (instrumented)", "exec"), namespace)
+    namespace["_mcp_bridge"].namespace = namespace  # in Bespoke this is __main__'s dict
     return LoadedBridge(patch, namespace)
 
 
@@ -344,7 +363,7 @@ def bridge(patch, monkeypatch) -> LoadedBridge:
     """The bridge on a Bespoke build with the M1 bindings."""
     loaded = load_bridge(patch, monkeypatch)
     yield loaded
-    loaded.ns["_mcp_sock"].close()
+    loaded.instance.close()
 
 
 @pytest.fixture
@@ -352,7 +371,15 @@ def bridge_m0(monkeypatch) -> LoadedBridge:
     """The bridge on the stock Bespoke release."""
     loaded = load_bridge(FakePatch(m1=False), monkeypatch)
     yield loaded
-    loaded.ns["_mcp_sock"].close()
+    loaded.instance.close()
+
+
+@pytest.fixture(params=["m1", "m0"])
+def any_bridge(request, monkeypatch) -> LoadedBridge:
+    """The bridge on either API level."""
+    loaded = load_bridge(FakePatch(m1=request.param == "m1"), monkeypatch)
+    yield loaded
+    loaded.instance.close()
 
 
 def free_udp_port() -> int:
@@ -373,7 +400,7 @@ class _FakeBespokeProtocol(asyncio.DatagramProtocol):
 async def fake_bespoke(bridge):
     """The loaded bridge, listening for OSC on a free port and replying to another free port."""
     bridge_port, reply_port = free_udp_port(), free_udp_port()
-    bridge.ns["_MCP_REPLY_ADDR"] = ("127.0.0.1", reply_port)
+    bridge.instance.reply_addr = ("127.0.0.1", reply_port)
     transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
         lambda: _FakeBespokeProtocol(bridge), local_addr=("127.0.0.1", bridge_port)
     )

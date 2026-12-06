@@ -58,6 +58,12 @@ async def ping() -> dict:
 
 
 @mcp.tool()
+async def reload_bridge() -> dict:
+    """Re-import mcp/bespoke_mcp_bridge.py inside Bespoke after editing it. Takes effect on Bespoke's next update."""
+    return await _call("reload")
+
+
+@mcp.tool()
 async def dump_patch(include_controls: bool = True, include_hidden: bool = False) -> dict:
     """Every module with its type, position, outputs (typed cables) and control values."""
     return await _call("dump_patch", include_controls=include_controls, include_hidden=include_hidden)
