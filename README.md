@@ -19,8 +19,9 @@ The bridge needs additions to Bespoke's scripting API that the released Bespoke 
 control metadata and defaults, typed cable sources that can hold several cables, spawning any
 module type (effects included), grid access and saving. They live on the
 [`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api)
-and are intended for upstream. On a stock Bespoke the bridge refuses to start, and the script
-module shows an error saying so.
+and are intended for upstream; [docs/scripting-api.md](docs/scripting-api.md) explains each one
+and what stock Bespoke can't do without it. On a stock Bespoke the bridge refuses to start, and
+the script module shows an error saying so.
 
 This repo tracks that branch: the bridge uses whatever the branch's current scripting API
 provides, with no fallbacks for older builds. When you update one, update both.
