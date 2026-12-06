@@ -14,7 +14,7 @@ async def test_round_trip(fake_bespoke):
     bridge, bridge_port, reply_port = fake_bespoke
     client = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
     try:
-        assert (await client.call("ping"))["api"] == "m1"
+        assert (await client.call("ping"))["bridge"]
         created = await client.call("create_module", {"type": "oscillator", "x": 0, "y": 0})
         assert created == {"path": "oscillator", "type": "oscillator"}
         assert "oscillator" in await client.call("get_modules")

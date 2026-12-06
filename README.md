@@ -11,30 +11,45 @@ Claude ──stdio──▶ server/server.py ──OSC/UDP :9001──▶ Bespok
 ```
 
 The server talks to a small bridge script that runs inside Bespoke's own `script` module, using
-Bespoke's Python scripting API. Nothing in Bespoke needs patching to get started.
+Bespoke's Python scripting API.
 
-## Stock Bespoke or the extended scripting API
+## Requires Bespoke built with the extended scripting API
 
-The bridge works with the **stock Bespoke release**. A few things the MCP tools need are missing
-from Bespoke's scripting API today, so some tools are limited there. A Bespoke build with a small
-set of scripting additions (proposed upstream) makes every tool work fully. `ping` reports which
-you have (`api: m0` for stock, `m1` for extended).
+The bridge needs additions to Bespoke's scripting API that the released Bespoke doesn't have yet:
+control metadata and defaults, typed cable sources that can hold several cables, spawning any
+module type (effects included), grid access and saving. They live on the
+[`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api)
+and are intended for upstream. On a stock Bespoke the bridge refuses to start, and the script
+module shows an error saying so.
 
-| | Stock Bespoke | Extended scripting API |
-|---|---|---|
-| List, create, delete, rename, move modules; tempo | ✓ | ✓ |
-| Read and set controls | visible ones, values only | all, with type, range, display text, dropdown labels and defaults; set by label; applied immediately |
-| `dump_patch` | every visible control | only what changed from defaults, plus typed outputs and sequencer grids |
-| Create effects (`biquad`, `delay`, ...) | ✗ | ✓ |
-| `connect` | replaces an output's target | adds cables (one output, several targets), checks the cable type |
-| `disconnect` | stops the signal, cable stays in the patch | removes the cable |
-| `list_module_types`, `get_settings`, `get_grid` / `set_grid`, `save_patch` | ✗ | ✓ |
+This repo tracks that branch: the bridge uses whatever the branch's current scripting API
+provides, with no fallbacks for older builds. When you update one, update both.
+
+### Build it (Windows)
+
+```
+git clone -b scripting-api --recurse-submodules https://github.com/adamribaudo/BespokeSynth
+scripts\build-bespoke.cmd [path to that checkout]
+scripts\run-bespoke-dev.cmd [patch.bsk]
+```
+
+The checkout defaults to `%BESPOKE_SRC%`, else a `BespokeSynth` folder next to this repo. Needs VS
+2022 with the C++ workload and python.org Python 3.12. Windows Smart App Control must be off: it
+blocks unsigned executables built locally, including JUCE's build helper. Close Bespoke before
+rebuilding, since the linker can't replace a running exe.
+
+`run-bespoke-dev.cmd` starts the build with its own prefs file
+(`Documents\BespokeSynth\userprefs-dev.json`), so an installed Bespoke's settings stay untouched.
+A local build has no ASIO (that needs Steinberg's SDK); use Windows Audio, at the sample rate your
+device is set to in Windows sound settings.
+
+On macOS and Linux, build the same branch by following Bespoke's own build instructions.
 
 ## Set up
 
-You need Bespoke Synth, Python 3.10+ and [uv](https://docs.astral.sh/uv/).
+You also need Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 
-1. Clone this repo and install the bridge loader where Bespoke's script browser finds it:
+1. Install the bridge loader where Bespoke's script browser finds it:
 
    ```
    python install_bridge.py
@@ -44,7 +59,7 @@ You need Bespoke Synth, Python 3.10+ and [uv](https://docs.astral.sh/uv/).
    this repo's `bridge/` folder (pass `--user-data` if your Bespoke data folder is elsewhere).
 2. In Bespoke, add a `script` module, choose `mcp_bridge.py` in its *loadscript* dropdown, press
    **load**, then **run**. The script's output should read
-   `mcp bridge <version> (m0|m1) listening on OSC port 9001`. If your firewall asks, allow Bespoke
+   `mcp bridge <version> listening on OSC port 9001`. If your firewall asks, allow Bespoke
    on private networks only: the bridge only talks to localhost.
 3. Save the patch. The script runs whenever the patch opens (Bespoke asks you to approve a patch's
    scripts the first time).
@@ -77,23 +92,6 @@ primer in `server/server.py`) explain paths, cable types and sequencer grids to 
 sliders that differ from their default, grids as their set cells, numbered control families
 (`vel0`, `vel1`, ...) as one list, and leaves out Bespoke's own panels. `controls="all"` and
 `include_internal=True` show the rest.
-
-## Building Bespoke with the extended scripting API (Windows)
-
-```
-scripts\build-bespoke.cmd [path to the BespokeSynth checkout]
-scripts\run-bespoke-dev.cmd [patch.bsk]
-```
-
-The checkout defaults to `%BESPOKE_SRC%`, else a `BespokeSynth` folder next to this repo. Needs VS
-2022 with the C++ workload and python.org Python 3.12. Windows Smart App Control must be off: it
-blocks unsigned executables built locally, including JUCE's build helper. Close Bespoke before
-rebuilding, since the linker can't replace a running exe.
-
-`run-bespoke-dev.cmd` starts the build with its own prefs file
-(`Documents\BespokeSynth\userprefs-dev.json`), so the installed Bespoke's settings stay untouched.
-A local build has no ASIO (that needs Steinberg's SDK); use Windows Audio, at the sample rate your
-device is set to in Windows sound settings.
 
 ## Working on the bridge
 

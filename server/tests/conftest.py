@@ -105,7 +105,7 @@ class FakeModule:
         self.settings = {"enabled": True}
         self.grids: dict[str, list[list[float]]] = {}  # name -> values[row][col]
 
-    # -- stock (M0) API --
+    # -- the scripting API (stock calls and the scripting-api branch's additions) --
     def get_name(self):
         return self.name
 
@@ -134,7 +134,6 @@ class FakeModule:
     def delete(self):
         self.patch.delete(self)
 
-    # -- M1 bindings --
     def get_path(self):
         return self.name
 
@@ -182,8 +181,8 @@ class FakeModule:
 
 
 class FakePatch:
-    def __init__(self, m1: bool = True):
-        self.m1 = m1
+    def __init__(self, stock: bool = False):
+        self.stock = stock  # a stock Bespoke release, without the scripting-api branch's additions
         self.modules: dict[str, FakeModule] = {}
         self.controls: dict[str, float] = {}
         self.kinds: dict[str, tuple[str, float, float]] = {}
@@ -287,13 +286,13 @@ class FakePatch:
 
         api = types.SimpleNamespace(
             get_modules=lambda: list(self.modules),
-            get_controls=get_controls if self.m1 else (lambda path: get_controls(path)),
+            get_controls=get_controls,
             get_tempo=lambda: self.controls["transport~tempo"],
             get_measure=lambda: 3,
             get_measure_time=lambda: 3.25,
             get_time_sig_ratio=lambda: 1.0,
         )
-        if self.m1:
+        if not self.stock:
             api.get_module_types = lambda: list(MODULE_TYPES)
             api.get_control_info = self.control_info
             api.set_control = self.set_control
@@ -313,7 +312,7 @@ class FakePatch:
             get=get,
             create=lambda type_name, x, y: self.add(type_name, x, y),
         )
-        if self.m1:
+        if not self.stock:
             api.spawn = self.spawn
         return api
 
@@ -389,29 +388,13 @@ def load_bridge(patch: FakePatch, monkeypatch) -> LoadedBridge:
 
 @pytest.fixture
 def patch() -> FakePatch:
-    return FakePatch(m1=True)
+    return FakePatch()
 
 
 @pytest.fixture
 def bridge(patch, monkeypatch) -> LoadedBridge:
-    """The bridge on a Bespoke build with the M1 bindings."""
+    """The bridge on a Bespoke build from the scripting-api branch."""
     loaded = load_bridge(patch, monkeypatch)
-    yield loaded
-    loaded.instance.close()
-
-
-@pytest.fixture
-def bridge_m0(monkeypatch) -> LoadedBridge:
-    """The bridge on the stock Bespoke release."""
-    loaded = load_bridge(FakePatch(m1=False), monkeypatch)
-    yield loaded
-    loaded.instance.close()
-
-
-@pytest.fixture(params=["m1", "m0"])
-def any_bridge(request, monkeypatch) -> LoadedBridge:
-    """The bridge on either API level."""
-    loaded = load_bridge(FakePatch(m1=request.param == "m1"), monkeypatch)
     yield loaded
     loaded.instance.close()
 

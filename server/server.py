@@ -1,8 +1,7 @@
 """MCP server for Bespoke Synth.
 
 Talks to bridge/bespoke_mcp_bridge.py running inside a Bespoke script module over OSC/UDP on localhost.
-On a Bespoke build with the M1 scripting bindings every tool works fully; on the stock release
-some tools are limited or unavailable (ping reports which: api "m1" or "m0").
+Needs Bespoke built from the scripting-api branch of adamribaudo/BespokeSynth (see the README).
 Run with:  uv --directory server run server.py
 """
 
@@ -48,7 +47,7 @@ replaces the step's note. Its "velocitygrid" has one row: velocity 0-1 per step.
 count is the "length" control; the hidden tone# controls name each step's pitch (list_controls
 with include_hidden). Write patterns with set_grid (clear=True to start from empty).
 
-Workflow: ping (tells you the api level), dump_patch to see what exists, list_module_types to
+Workflow: ping (checks Bespoke is reachable), dump_patch to see what exists, list_module_types to
 find a type, then create, connect and set controls. list_controls gives each control's type,
 range, current display value and, for dropdowns, the option labels; set_control accepts a number
 or an option label. Values are in the control's own units (Hz, seconds, 0-1 levels). Changes are
@@ -69,7 +68,7 @@ async def _call(op: str, **args: Any) -> Any:
 
 @mcp.tool()
 async def ping() -> dict:
-    """Check that Bespoke and the bridge script are reachable; reports the api level (m1 = full, m0 = stock release)."""
+    """Check that Bespoke and the bridge script are reachable; reports the bridge version and tempo."""
     return await _call("ping")
 
 

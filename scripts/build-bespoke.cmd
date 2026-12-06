@@ -8,6 +8,7 @@ set "SRC=%~1"
 if not defined SRC set "SRC=%BESPOKE_SRC%"
 if not defined SRC set "SRC=%~dp0..\..\BespokeSynth"
 if not exist "%SRC%\Source\ScriptModule_PythonInterface.i" (echo No BespokeSynth checkout at %SRC% & exit /b 1)
+findstr /c:"\"save_patch\"" "%SRC%\Source\ScriptModule_PythonInterface.i" >nul || (echo %SRC% lacks the extended scripting API: check out its scripting-api branch & exit /b 1)
 set "PYROOT=%LOCALAPPDATA%\Programs\Python\Python312"
 for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
 if not defined VSDIR (echo Visual Studio with the C++ workload not found & exit /b 1)

@@ -1,10 +1,10 @@
-"""The bridge script, run as Bespoke would run it, against a fake patch (M1 build and stock release)."""
+"""The bridge script, run as Bespoke would run it, against a fake patch."""
 
 import base64
 import json
 
 from bridge_client import encode_request
-from conftest import STUB_PATH, osc_to_handler_call
+from conftest import STUB_PATH, FakePatch, load_bridge, osc_to_handler_call
 from pythonosc.osc_message import OscMessage
 
 
@@ -31,13 +31,25 @@ def result(bridge, op, args=None):
 
 # ---- both builds -----------------------------------------------------------------------------
 
-def test_bridge_starts_listening(any_bridge):
-    assert any_bridge.patch.osc_port == 9001
-    assert any("listening" in line for line in any_bridge.patch.output)
+def test_bridge_starts_listening(bridge):
+    assert bridge.patch.osc_port == 9001
+    assert any("listening" in line for line in bridge.patch.output)
 
 
-def test_ping_reports_api(any_bridge):
-    assert result(any_bridge, "ping")["api"] == ("m1" if any_bridge.patch.m1 else "m0")
+def test_ping_reports_version(bridge):
+    import bespoke_mcp_bridge
+
+    assert result(bridge, "ping")["bridge"] == bespoke_mcp_bridge.VERSION
+
+
+def test_stock_bespoke_is_refused(monkeypatch):
+    # without the scripting-api branch the stub's run fails, and Bespoke shows the error on the script
+    try:
+        load_bridge(FakePatch(stock=True), monkeypatch)
+    except RuntimeError as e:
+        assert "scripting-api branch" in str(e)
+    else:
+        raise AssertionError("the bridge started on stock Bespoke")
 
 
 def test_rerun_replaces_bridge(bridge):
@@ -45,7 +57,7 @@ def test_rerun_replaces_bridge(bridge):
     first = bridge.instance
     exec(compile(bridge.ns["__stub_code__"], "stub", "exec"), bridge.ns)
     assert bridge.instance is not first and first.sock.fileno() == -1
-    assert result(bridge, "ping")["api"] == "m1"
+    assert result(bridge, "ping")["bridge"]
 
 
 def test_stub_follows_bespoke_rules():
@@ -83,9 +95,9 @@ def test_osc_text_is_valid_python():
     compile(code, "<osc>", "eval")
 
 
-def test_tempo(any_bridge):
-    result(any_bridge, "set_tempo", {"bpm": 96})
-    assert result(any_bridge, "transport")["tempo"] == 96.0
+def test_tempo(bridge):
+    result(bridge, "set_tempo", {"bpm": 96})
+    assert result(bridge, "transport")["tempo"] == 96.0
 
 
 def test_rename_and_move(bridge):
@@ -96,8 +108,6 @@ def test_rename_and_move(bridge):
     result(bridge, "delete_module", {"path": "wobble"})
     assert "wobble" not in bridge.patch.modules
 
-
-# ---- M1 build --------------------------------------------------------------------------------
 
 def test_module_types(bridge):
     names = {t["name"] for t in result(bridge, "list_module_types")}
@@ -204,38 +214,16 @@ def test_settings(bridge):
     assert result(bridge, "get_settings", {"path": "oscillator"}) == {"enabled": True}
 
 
-# ---- stock release (M0) ----------------------------------------------------------------------
-
-def test_m0_create_connect_and_set(bridge_m0):
-    assert result(bridge_m0, "create_module", {"type": "oscillator", "x": 10, "y": 20}) == {"path": "oscillator"}
-    assert result(bridge_m0, "create_module", {"type": "effectchain", "x": 0, "y": 0, "name": "fx"}) == {"path": "fx"}
-    assert result(bridge_m0, "connect", {"source": "oscillator", "target": "fx"})["outputs"] == ["fx"]
-    result(bridge_m0, "set_control", {"path": "fx~volume", "value": 0.25})
-    assert result(bridge_m0, "get_control", {"path": "fx~volume"}) == {"path": "fx~volume", "value": 0.25}
-
-
-def test_m0_disconnect_leaves_cable_like_bespoke(bridge_m0):
-    # PatchCableSource::SetTarget(nullptr) stops the signal but keeps the cable.
-    bridge_m0.patch.add("oscillator").set_target("output")
-    out = result(bridge_m0, "disconnect", {"source": "oscillator"})
-    assert out["outputs"] == ["output"] and "cannot remove cables" in out["note"]
-
-
-def test_m0_reports_missing_bindings(bridge_m0):
-    answer = call(bridge_m0, "list_module_types")
-    assert answer["ok"] is False and "M1" in answer["error"]
-
-
 # ---- reload ----------------------------------------------------------------------------------
 
 def test_reload_swaps_in_fresh_bridge(bridge):
     old = bridge.instance
-    assert result(bridge, "reload") == {"scheduled": True, "running": "6"}
+    assert result(bridge, "reload") == {"scheduled": True, "running": "7"}
     assert bridge.instance is old  # nothing changes until Bespoke's next poll
     bridge.run_scheduled()
     assert bridge.instance is not old and old.sock.fileno() == -1
     assert bridge.instance.reply_addr == old.reply_addr
-    assert result(bridge, "ping")["api"] == "m1"
+    assert result(bridge, "ping")["bridge"]
 
 
 def test_failed_reload_keeps_old_bridge(bridge, monkeypatch):
@@ -250,7 +238,7 @@ def test_failed_reload_keeps_old_bridge(bridge, monkeypatch):
     bridge.run_scheduled()
     assert bridge.instance is old and old.sock.fileno() != -1
     assert any("reload failed" in line for line in bridge.patch.output)
-    assert result(bridge, "ping")["api"] == "m1"
+    assert result(bridge, "ping")["bridge"]
 
 
 def test_lookups_draw_no_bound_module_lines(bridge):
