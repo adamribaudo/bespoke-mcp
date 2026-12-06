@@ -40,11 +40,9 @@ match the device's rate in Windows sound settings.
 2. In Bespoke, add a `script` module, choose `mcp_bridge.py` in its *loadscript* dropdown, press
    **load**, then **run**. The output line should read `mcp bridge <version> (m1) listening on OSC port 9001`.
    Allow BespokeSynth.exe through the Windows firewall on **Private** networks only, if asked.
-3. Optional: in the script module's settings, turn off *draw_bound_module_connections*. Otherwise
-   every module the bridge touches gets a line drawn to it.
-4. Save the patch. `execute_on_init` (on by default) starts the bridge whenever the patch opens. The
+3. Save the patch. `execute_on_init` (on by default) starts the bridge whenever the patch opens. The
    first time a patch is opened, Bespoke pauses until you approve its script.
-5. Register the server with Claude Code:
+4. Register the server with Claude Code:
 
    ```powershell
    claude mcp add --scope user bespoke -- uv --directory "$PWD\mcp\server" run server.py
