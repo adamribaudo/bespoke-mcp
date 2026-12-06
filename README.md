@@ -1,96 +1,122 @@
-# Bespoke MCP
+# bespoke-mcp
 
-Lets Claude read and change a running Bespoke Synth patch. See `bespoke-mcp-PLAN.md` for the design.
+An [MCP](https://modelcontextprotocol.io) server that lets Claude (or any MCP client) read and
+change a running [Bespoke Synth](https://github.com/BespokeSynth/BespokeSynth) patch: list and
+create modules, patch cables, set controls, write sequencer patterns.
 
 ```
-Claude ──stdio──▶ server/server.py ──OSC/UDP :9001──▶ BespokeSynth.exe
-                                   ◀──UDP :9002─────   └─ script module: mcp_bridge.py (stub)
-                                                          └─ imports mcp/bespoke_mcp_bridge.py
+Claude ──stdio──▶ server/server.py ──OSC/UDP :9001──▶ BespokeSynth
+                                   ◀──UDP :9002─────   └─ script module running mcp_bridge.py
+                                                          └─ imports bridge/bespoke_mcp_bridge.py
 ```
 
-Status: **M1**. On a Bespoke build from this fork every tool works fully; on the stock release the
-bridge falls back to the stock scripting API (M0), and `ping` reports which (`api: m1 | m0`).
+The server talks to a small bridge script that runs inside Bespoke's own `script` module, using
+Bespoke's Python scripting API. Nothing in Bespoke needs patching to get started.
 
-## Build Bespoke from source
+## Stock Bespoke or the extended scripting API
 
-```powershell
-cmd /c mcp\build-bespoke.cmd
-```
+The bridge works with the **stock Bespoke release**. A few things the MCP tools need are missing
+from Bespoke's scripting API today, so some tools are limited there. A Bespoke build with a small
+set of scripting additions (proposed upstream) makes every tool work fully. `ping` reports which
+you have (`api: m0` for stock, `m1` for extended).
 
-Needs VS 2022 with the C++ workload and python.org Python 3.12. Produces
-`build\Source\BespokeSynth_artefacts\Release\BespokeSynth.exe`. Windows Smart App Control must be
-off, since it blocks unsigned executables built locally, including JUCE's own build helper. Close
-Bespoke before rebuilding: the linker can't replace a running exe.
-
-`mcp\run-bespoke-dev.cmd [patch.bsk]` starts the dev build with its own prefs file
-(`Documents\BespokeSynth\userprefs-dev.json`), so the stock install's audio settings stay untouched.
-The dev build has no ASIO (that needs Steinberg's SDK); it uses Windows Audio, whose sample rate must
-match the device's rate in Windows sound settings.
+| | Stock Bespoke | Extended scripting API |
+|---|---|---|
+| List, create, delete, rename, move modules; tempo | ✓ | ✓ |
+| Read and set controls | visible ones, values only | all, with type, range, display text, dropdown labels and defaults; set by label; applied immediately |
+| `dump_patch` | every visible control | only what changed from defaults, plus typed outputs and sequencer grids |
+| Create effects (`biquad`, `delay`, ...) | ✗ | ✓ |
+| `connect` | replaces an output's target | adds cables (one output, several targets), checks the cable type |
+| `disconnect` | stops the signal, cable stays in the patch | removes the cable |
+| `list_module_types`, `get_settings`, `get_grid` / `set_grid`, `save_patch` | ✗ | ✓ |
 
 ## Set up
 
-1. Install the bridge loader where Bespoke's script browser finds it:
+You need Bespoke Synth, Python 3.10+ and [uv](https://docs.astral.sh/uv/).
 
-   ```powershell
-   powershell -File mcp\install-bridge.ps1
+1. Clone this repo and install the bridge loader where Bespoke's script browser finds it:
+
+   ```
+   python install_bridge.py
    ```
 
-   This writes `Documents\BespokeSynth\scripts\mcp_bridge.py`, a short stub holding this folder's
-   path. Run it again only if the repo moves.
+   This writes `Documents/BespokeSynth/scripts/mcp_bridge.py`, a short stub holding the path of
+   this repo's `bridge/` folder (pass `--user-data` if your Bespoke data folder is elsewhere).
 2. In Bespoke, add a `script` module, choose `mcp_bridge.py` in its *loadscript* dropdown, press
-   **load**, then **run**. The output line should read `mcp bridge <version> (m1) listening on OSC port 9001`.
-   Allow BespokeSynth.exe through the Windows firewall on **Private** networks only, if asked.
-3. Save the patch. `execute_on_init` (on by default) starts the bridge whenever the patch opens. The
-   first time a patch is opened, Bespoke pauses until you approve its script.
-4. Register the server with Claude Code:
+   **load**, then **run**. The script's output should read
+   `mcp bridge <version> (m0|m1) listening on OSC port 9001`. If your firewall asks, allow Bespoke
+   on private networks only: the bridge only talks to localhost.
+3. Save the patch. The script runs whenever the patch opens (Bespoke asks you to approve a patch's
+   scripts the first time).
+4. Register the server with your MCP client. Claude Code:
 
-   ```powershell
-   claude mcp add --scope user bespoke -- uv --directory "$PWD\mcp\server" run server.py
+   ```
+   claude mcp add --scope user bespoke -- uv --directory /path/to/bespoke-mcp/server run server.py
    ```
 
-   or with Claude Desktop, in `%APPDATA%\Claude\claude_desktop_config.json`:
+   Claude Desktop (`claude_desktop_config.json`):
 
    ```json
    {"mcpServers": {"bespoke": {"command": "uv",
-     "args": ["--directory", "C:\\Users\\<you>\\github\\BespokeSynth\\mcp\\server", "run", "server.py"]}}}
+     "args": ["--directory", "/path/to/bespoke-mcp/server", "run", "server.py"]}}}
    ```
 
-Ports can be changed with `BESPOKE_MCP_BRIDGE_PORT`, `BESPOKE_MCP_REPLY_PORT` (server side) and
-`IN_PORT` / `REPLY_ADDR` in `bespoke_mcp_bridge.py`. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout
-in seconds (default 2).
+Ports: `BESPOKE_MCP_BRIDGE_PORT` and `BESPOKE_MCP_REPLY_PORT` on the server side, `IN_PORT` and
+`REPLY_ADDR` in `bridge/bespoke_mcp_bridge.py`. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in
+seconds (default 2).
 
 ## Tools
 
 `ping`, `dump_patch`, `list_modules`, `list_module_types`, `get_module`, `list_controls`,
 `get_control`, `set_control`, `create_module`, `delete_module`, `rename_module`, `move_module`,
 `connect`, `disconnect`, `get_settings`, `get_grid`, `set_grid`, `save_patch`, `transport`,
-`set_tempo`, `reload_bridge`, plus a `bespoke_primer` prompt.
+`set_tempo`, `reload_bridge`, plus a `bespoke_primer` prompt. The server's instructions (the
+primer in `server/server.py`) explain paths, cable types and sequencer grids to the model.
 
-`dump_patch` is kept small for Claude's context: by default it shows only connected outputs,
+`dump_patch` is kept small for the model's context: by default it shows only connected outputs,
 sliders that differ from their default, grids as their set cells, numbered control families
 (`vel0`, `vel1`, ...) as one list, and leaves out Bespoke's own panels. `controls="all"` and
 `include_internal=True` show the rest.
 
-On the stock release (M0): only visible controls, without metadata or defaults; `connect`
-replaces an output's target and `disconnect` stops the signal but leaves the cable; effects such
-as `biquad` can't be created directly; `list_module_types`, `get_settings`, grids and
-`save_patch` are unavailable.
+## Building Bespoke with the extended scripting API (Windows)
 
-## Updating the bridge
+```
+scripts\build-bespoke.cmd [path to the BespokeSynth checkout]
+scripts\run-bespoke-dev.cmd [patch.bsk]
+```
 
-Edit `bespoke_mcp_bridge.py`, then call the `reload_bridge` tool (or reopen the patch, or press **run**
-on the script module). Reload swaps in the new code on Bespoke's next update; if it fails to import,
-the old bridge keeps running and the script module's output says why. Saved patches keep only the
-stub, so they pick up changes too.
+The checkout defaults to `%BESPOKE_SRC%`, else a `BespokeSynth` folder next to this repo. Needs VS
+2022 with the C++ workload and python.org Python 3.12. Windows Smart App Control must be off: it
+blocks unsigned executables built locally, including JUCE's build helper. Close Bespoke before
+rebuilding, since the linker can't replace a running exe.
 
-The stub (`bridge_stub.py`) is the only code Bespoke instruments and rewrites as text, so it must
-keep to one statement per line and leave the handler definition alone (see its header).
+`run-bespoke-dev.cmd` starts the build with its own prefs file
+(`Documents\BespokeSynth\userprefs-dev.json`), so the installed Bespoke's settings stay untouched.
+A local build has no ASIO (that needs Steinberg's SDK); use Windows Audio, at the sample rate your
+device is set to in Windows sound settings.
+
+## Working on the bridge
+
+Edit `bridge/bespoke_mcp_bridge.py`, then call the `reload_bridge` tool (or reopen the patch, or
+press **run** on the script module). Reload swaps in the new code on Bespoke's next update; if it
+fails to import, the old bridge keeps running and the script module's output says why.
+
+A saved patch stores the stub, including this repo's path. If you move the repo, run
+`install_bridge.py` again and, in each saved patch, reload `mcp_bridge.py` in the script module
+and save.
+
+The stub (`bridge/bridge_stub.py`) is the only code Bespoke instruments and rewrites as text, so it
+must keep to one statement per line and leave the handler definition alone (see its header).
 `server/tests/conftest.py` reproduces that processing, so the tests catch a stub edit that would
 fail inside Bespoke.
 
-## Tests
+Tests run against a fake patch, with no Bespoke needed:
 
-```powershell
-cd mcp\server
+```
+cd server
 uv run pytest
 ```
+
+## License
+
+GPL-3.0, the same as Bespoke Synth.

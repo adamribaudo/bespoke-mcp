@@ -1,8 +1,8 @@
 """Test doubles: a fake Bespoke patch, and a loader that runs the bridge the way Bespoke does.
 
-``load_bridge`` runs mcp/bridge_stub.py through a reproduction of ScriptModule::RunScript's line
+``load_bridge`` runs bridge/bridge_stub.py through a reproduction of ScriptModule::RunScript's line
 instrumentation and FixUpCode's textual rewriting (Source/ScriptModule.cpp), so a stub edit that
-would break inside Bespoke breaks here. The stub then imports mcp/bespoke_mcp_bridge.py.
+would break inside Bespoke breaks here. The stub then imports bridge/bespoke_mcp_bridge.py.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from pythonosc.osc_message import OscMessage
 
-MCP_DIR = Path(__file__).resolve().parents[2]
+MCP_DIR = Path(__file__).resolve().parents[2] / "bridge"
 STUB_PATH = MCP_DIR / "bridge_stub.py"
 SCRIPT_INDEX = 0
 SCRIPT_PREFIX = "script"  # GetMethodPrefix(): module path with "~" removed

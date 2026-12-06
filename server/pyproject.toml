@@ -2,6 +2,7 @@
 name = "bespoke-mcp"
 version = "0.1.0"
 description = "MCP server that drives a running Bespoke Synth patch through a script-module bridge"
+license = "GPL-3.0-only"
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=2.3,<3",

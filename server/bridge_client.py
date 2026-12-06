@@ -1,4 +1,4 @@
-"""UDP/OSC client for the Bespoke MCP bridge (mcp/bridge.py).
+"""UDP/OSC client for the Bespoke MCP bridge (bridge/bespoke_mcp_bridge.py, running inside Bespoke).
 
 Requests go out as one OSC message, address ``/mcp``, with a single string argument holding
 base64(JSON ``{id, op, args}``). Bespoke pastes OSC arguments into Python source text, so base64
@@ -30,7 +30,7 @@ RECEIVE_BUFFER_BYTES = 8 * 1024 * 1024
 
 TIMEOUT_HELP = (
     "No reply from Bespoke within {timeout:.1f}s. Check that: (1) BespokeSynth is running; "
-    "(2) a script module is running mcp/bridge.py and its output says it is listening on port "
+    "(2) a script module is running mcp_bridge.py and its output says it is listening on port "
     "{port} - if the script shows an error, fix it and press run again, because Bespoke stops "
     "delivering OSC to a script after any error; (3) the patch is not paused waiting for you to "
     "add its scripts to the allow list."

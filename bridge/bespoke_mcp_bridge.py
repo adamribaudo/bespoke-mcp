@@ -1,4 +1,4 @@
-"""Bespoke MCP bridge: runs inside Bespoke, driven by mcp/server over OSC/UDP on localhost.
+"""Bespoke MCP bridge: runs inside Bespoke, driven by server/server.py over OSC/UDP on localhost.
 
 Loaded by the short stub in bridge_stub.py (installed as scripts/mcp_bridge.py), which re-imports
 this module on every run, so edits here take effect when the patch is reopened or run is pressed.
@@ -32,7 +32,7 @@ IN_PORT = 9001
 REPLY_ADDR = ("127.0.0.1", 9002)
 CHUNK_BYTES = 30000
 ADDRESS = "/mcp"
-NEEDS_M1 = "this needs a Bespoke build with the M1 scripting bindings (see mcp/README.md)"
+NEEDS_M1 = "this needs a Bespoke build with the M1 scripting bindings (see the README)"
 # Bespoke's own panels and helpers, which every patch has: left out of dump_patch unless asked for
 INTERNAL_TYPES = {"", "userprefseditor"}  # "": the quick-spawn menu and save panel, which have no type
 # a control family such as tone0..tone31 is shown as one list once it has this many members

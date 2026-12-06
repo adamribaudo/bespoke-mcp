@@ -1,9 +1,9 @@
 """MCP server for Bespoke Synth.
 
-Talks to mcp/bridge.py running inside a Bespoke script module over OSC/UDP on localhost.
+Talks to bridge/bespoke_mcp_bridge.py running inside a Bespoke script module over OSC/UDP on localhost.
 On a Bespoke build with the M1 scripting bindings every tool works fully; on the stock release
 some tools are limited or unavailable (ping reports which: api "m1" or "m0").
-Run with:  uv --directory mcp/server run server.py
+Run with:  uv --directory server run server.py
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ async def ping() -> dict:
 
 @mcp.tool()
 async def reload_bridge() -> dict:
-    """Re-import mcp/bespoke_mcp_bridge.py inside Bespoke after editing it. Takes effect on Bespoke's next update."""
+    """Re-import bridge/bespoke_mcp_bridge.py inside Bespoke after editing it. Takes effect on Bespoke's next update."""
     return await _call("reload")
 
 

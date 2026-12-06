@@ -1,4 +1,4 @@
-# Bespoke MCP bridge loader. mcp/install-bridge.ps1 fills in _MCP_DIR and installs this as
+# Bespoke MCP bridge loader. install_bridge.py fills in _MCP_DIR (this folder) and installs it as
 # scripts/mcp_bridge.py. Load it into a script module and press run; saved in a patch, it runs
 # whenever the patch opens. The bridge itself is bespoke_mcp_bridge.py in _MCP_DIR, re-imported
 # on every run, so updating it needs no change to this script or to saved patches.
