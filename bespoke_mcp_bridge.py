@@ -25,7 +25,7 @@ import sys
 import bespoke
 import module
 
-VERSION = "4"
+VERSION = "5"
 IN_PORT = 9001
 REPLY_ADDR = ("127.0.0.1", 9002)
 CHUNK_BYTES = 30000
@@ -58,6 +58,7 @@ class Bridge:
         self.reply_addr = reply_addr
         # the stub's globals: Bespoke runs every script in __main__
         self.namespace = vars(__main__) if namespace is None else namespace
+        self._script_index = None
         self.m1 = hasattr(bespoke, "get_control_info")
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.ops = {name[3:]: getattr(self, name) for name in dir(self) if name.startswith("op_")}
@@ -92,6 +93,7 @@ class Bridge:
                 return []
             request = json.loads(base64.b64decode(payload.strip()).decode("utf-8"))
             req_id = request.get("id")
+            self.leave_script_line()
             op = self.ops.get(request.get("op"))
             if op is None:
                 reply = {"id": req_id, "ok": False, "error": f"unknown op '{request.get('op')}'"}
@@ -114,6 +116,26 @@ class Bridge:
         ]
 
     # ---- helpers ----------------------------------------------------------------------------
+
+    def script_index(self):
+        """Index of the script module running the stub: Bespoke names its global me__<index>."""
+        if self._script_index is None:
+            for key, value in list(self.namespace.items()):
+                if key.startswith("me__") and value is self.script:
+                    self._script_index = int(key[4:])
+                    break
+        return self._script_index
+
+    def leave_script_line(self):
+        """Mark no script line as executing, so module lookups don't draw lines from the script.
+
+        module.get() records a "bound module connection" (drawn as a line from the script module to
+        the module) whenever it is called while a script line is executing. Requests arrive inside
+        the stub's on_osc line, so without this every module the bridge touches gets a line.
+        """
+        index = self.script_index()
+        if index is not None:
+            self.script.highlight_line(-1, index)
 
     def require_m1(self):
         if not self.m1:

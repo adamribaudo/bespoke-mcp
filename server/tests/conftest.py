@@ -183,6 +183,8 @@ class FakePatch:
         self.output: list[str] = []
         self.osc_port: int | None = None
         self.scheduled: list[tuple[float, str]] = []
+        self.current_line = -1  # ScriptModule::mNextLineToExecute
+        self.bound: list[str] = []  # ScriptModule::mBoundModuleConnections (drawn as lines)
         self.add("transport", controls={"tempo": 120.0})
         self.add("output", controls={"volume": 1.0})
         self.add("script", controls={})
@@ -275,8 +277,15 @@ class FakePatch:
         return api
 
     def module_api(self):
+        def get(path):
+            # OnModuleReferenceBound: records a drawn connection when a script line is executing
+            found = self.modules.get(path)
+            if found is not None and self.current_line >= 0 and path not in self.bound:
+                self.bound.append(path)
+            return found
+
         api = types.SimpleNamespace(
-            get=lambda path: self.modules.get(path),
+            get=get,
             create=lambda type_name, x, y: self.add(type_name, x, y),
         )
         if self.m1:
@@ -291,7 +300,7 @@ class FakePatch:
                 return self
 
             def highlight_line(self, line, index):
-                pass
+                patch.current_line = line
 
             def get(self, path):
                 return patch.controls.get(path, 0.0)

@@ -175,7 +175,7 @@ def test_m0_reports_missing_bindings(bridge_m0):
 
 def test_reload_swaps_in_fresh_bridge(bridge):
     old = bridge.instance
-    assert result(bridge, "reload") == {"scheduled": True, "running": "4"}
+    assert result(bridge, "reload") == {"scheduled": True, "running": "5"}
     assert bridge.instance is old  # nothing changes until Bespoke's next poll
     bridge.run_scheduled()
     assert bridge.instance is not old and old.sock.fileno() == -1
@@ -196,3 +196,12 @@ def test_failed_reload_keeps_old_bridge(bridge, monkeypatch):
     assert bridge.instance is old and old.sock.fileno() != -1
     assert any("reload failed" in line for line in bridge.patch.output)
     assert result(bridge, "ping")["api"] == "m1"
+
+
+def test_lookups_draw_no_bound_module_lines(bridge):
+    # module.get() from a script line draws a line from the script to the module, for every module
+    bridge.patch.add("oscillator")
+    assert bridge.patch.current_line >= 0  # the stub's lines ran
+    result(bridge, "dump_patch")
+    result(bridge, "connect", {"source": "oscillator", "target": "output"})
+    assert bridge.patch.bound == []
