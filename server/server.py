@@ -68,7 +68,8 @@ get_plugin_parameters lists. To modulate a parameter, cable to "<module>~<contro
 "control" name. dump_patch shows a plugin's name and the parameters changed from defaults.
 
 Hearing: you can't listen, but you can measure. dump_patch gives every audio output's "signal"
-(peak dBFS, "silent" or "not running"), so following the path shows where sound stops.
+(peak dBFS over ~0.2 s, "silent" or "not running"), so following the path shows where sound
+stops; a sequence can read "silent" between notes, so confirm with a 1-2 s probe_audio.
 probe_audio measures one output: levels, clipping, dominant frequency and octave bands. After a
 change, probe the output it should affect and say what you measured.
 
@@ -120,9 +121,10 @@ async def dump_patch(
     controls="changed" (default) leaves out sliders at their default value; "all" lists every
     control; "none" gives just the modules and cables. include_internal adds Bespoke's own panels.
 
-    Each audio output has a "signal": its peak level in dBFS over the last 0.1 s, "silent", or
+    Each audio output has a "signal": its peak level in dBFS over the last ~0.2 s, "silent", or
     "not running" (the module isn't being processed; its cable shows leftover audio). Follow the
-    signal path to see where sound stops; probe_audio measures one output in detail.
+    signal path to see where sound stops. ~0.2 s can fall between a sequence's notes, so before
+    calling a sequenced or drum output silent, probe_audio it for 1-2 s.
     """
     dump = await _call("dump_patch", controls=controls, include_hidden=include_hidden, include_internal=include_internal)
     first = await _call("audio_levels")
