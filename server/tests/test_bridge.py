@@ -238,13 +238,17 @@ def test_failed_reload_keeps_old_bridge(bridge, monkeypatch):
     def broken(mod):
         raise SyntaxError("bad edit")
 
+    import bespoke_mcp_bridge
+
     old = bridge.instance
     result(bridge, "reload")
     monkeypatch.setattr(importlib, "reload", broken)
+    # a reload can fail after the module is re-imported: ping must name the bridge still running
+    monkeypatch.setattr(bespoke_mcp_bridge, "VERSION", "next")
     bridge.run_scheduled()
     assert bridge.instance is old and old.sock.fileno() != -1
-    assert any("reload failed" in line for line in bridge.patch.output)
-    assert result(bridge, "ping")["bridge"]
+    assert any(f"reload failed, still running {old.version}" in line for line in bridge.patch.output)
+    assert result(bridge, "ping")["bridge"] == old.version != "next"
 
 
 def test_lookups_draw_no_bound_module_lines(bridge):

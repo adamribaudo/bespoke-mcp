@@ -28,7 +28,7 @@ import sys
 import bespoke
 import module
 
-VERSION = "12"
+VERSION = "13"
 IN_PORT = 9001
 REPLY_HOST = "127.0.0.1"
 REPLY_PORT = 9002  # for requests that don't name their reply_port
@@ -305,13 +305,23 @@ def reload_bridge(namespace):
     old = namespace.get("_mcp_bridge")
     try:
         fresh = importlib.reload(sys.modules[__name__])
-        new = fresh.Bridge(old.script, old.in_port, namespace=namespace)
+        new = fresh.successor(old, namespace)
     except Exception as e:
-        old.script.output(f"mcp bridge reload failed, still running {VERSION}: {type(e).__name__}: {e}")
+        # the module may already be the new one, so name the running bridge's own version
+        old.script.output(f"mcp bridge reload failed, still running {old.version}: {type(e).__name__}: {e}")
         return
     old.close()
     namespace["_mcp_bridge"] = new
     new.start()
+
+
+def successor(old, namespace):
+    """This version's bridge, to replace the running one (old) on reload.
+
+    The running version's reload_bridge calls this after re-importing, so the new code builds its
+    own Bridge however its constructor looks now. Keep this function's name and arguments.
+    """
+    return Bridge(old.script, old.in_port, namespace=namespace)
 
 
 class Bridge:
@@ -320,6 +330,8 @@ class Bridge:
             raise RuntimeError(NEEDS_BUILD.format(missing="get_plugins"))
         self.script = script  # the ScriptModule running the stub
         self.in_port = in_port
+        # after a failed reload the module holds the new VERSION while this bridge keeps running
+        self.version = VERSION
         # the stub's globals: Bespoke runs every script in __main__
         self.namespace = vars(__main__) if namespace is None else namespace
         self._script_index = None
@@ -500,7 +512,7 @@ class Bridge:
     # ---- ops (name after "op_" is the request's op) -----------------------------------------
 
     def op_ping(self, args):
-        return {"bridge": VERSION, "tempo": compact(bespoke.get_tempo())}
+        return {"bridge": self.version, "tempo": compact(bespoke.get_tempo())}
 
     def op_reload(self, args):
         # Can't swap the bridge out from inside its own on_osc; schedule it for Bespoke's next poll
@@ -508,7 +520,7 @@ class Bridge:
         namespace = self.namespace
         namespace["_mcp_reload_bridge"] = lambda: reload_bridge(namespace)
         self.script.schedule_call(0, "_mcp_reload_bridge()")
-        return {"scheduled": True, "running": VERSION}
+        return {"scheduled": True, "running": self.version}
 
     def op_get_modules(self, args):
         return list(bespoke.get_modules())
