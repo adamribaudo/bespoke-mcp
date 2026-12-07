@@ -431,7 +431,12 @@ class LoadedBridge:
         return self.ns["_mcp_bridge"]
 
     def handle(self, text: str) -> list[bytes]:
-        return self.instance.handle(text)
+        """The reply datagrams for one request text."""
+        return self.instance.handle(text)[1]
+
+    def reply_port(self, text: str) -> int:
+        """The port the bridge sends that request's reply to."""
+        return self.instance.handle(text)[0]
 
     def run_scheduled(self) -> None:
         """What ScriptModule::Poll does with calls queued by schedule_call."""
@@ -481,9 +486,8 @@ class _FakeBespokeProtocol(asyncio.DatagramProtocol):
 
 @pytest.fixture
 async def fake_bespoke(bridge):
-    """The loaded bridge, listening for OSC on a free port and replying to another free port."""
+    """The loaded bridge, listening for OSC on a free port; it replies to whichever port each request names."""
     bridge_port, reply_port = free_udp_port(), free_udp_port()
-    bridge.instance.reply_addr = ("127.0.0.1", reply_port)
     transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
         lambda: _FakeBespokeProtocol(bridge), local_addr=("127.0.0.1", bridge_port)
     )

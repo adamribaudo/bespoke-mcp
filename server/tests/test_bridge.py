@@ -9,8 +9,8 @@ from conftest import STUB_PATH, FakePatch, load_bridge, osc_to_handler_call
 from pythonosc.osc_message import OscMessage
 
 
-def request_text(op, args=None, req_id=1):
-    msg = OscMessage(encode_request(req_id, op, args))
+def request_text(op, args=None, req_id=1, reply_port=9002):
+    msg = OscMessage(encode_request(req_id, op, args, reply_port))
     return f"{msg.address} {msg.params[0]}"
 
 
@@ -81,6 +81,11 @@ def test_garbage_and_foreign_addresses(bridge):
     assert reply(bridge.handle("/mcp !!!not-base64!!!"))["ok"] is False
 
 
+def test_reply_goes_to_the_requests_port(bridge):
+    assert bridge.reply_port(request_text("ping", reply_port=50123)) == 50123
+    assert bridge.reply_port("/mcp !!!not-base64!!!") == 9002  # unreadable request: the default port
+
+
 def test_large_reply_is_chunked(bridge):
     for _ in range(400):
         bridge.patch.add("oscillator", controls={f"param{j}": float(j) for j in range(10)})
@@ -92,7 +97,7 @@ def test_large_reply_is_chunked(bridge):
 
 def test_osc_text_is_valid_python():
     # Bespoke pastes the OSC string argument into on_osc("...") source text.
-    code = osc_to_handler_call(encode_request(7, "set_control", {"path": 'a"b\\c', "value": "x\ny"}))
+    code = osc_to_handler_call(encode_request(7, "set_control", {"path": 'a"b\\c', "value": "x\ny"}, 9002))
     compile(code, "<osc>", "eval")
 
 
@@ -223,7 +228,7 @@ def test_reload_swaps_in_fresh_bridge(bridge):
     assert bridge.instance is old  # nothing changes until Bespoke's next poll
     bridge.run_scheduled()
     assert bridge.instance is not old and old.sock.fileno() == -1
-    assert bridge.instance.reply_addr == old.reply_addr
+    assert bridge.instance.in_port == old.in_port
     assert result(bridge, "ping")["bridge"]
 
 

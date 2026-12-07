@@ -1,10 +1,12 @@
 """UDP/OSC client for the Bespoke MCP bridge (bridge/bespoke_mcp_bridge.py, running inside Bespoke).
 
 Requests go out as one OSC message, address ``/mcp``, with a single string argument holding
-base64(JSON ``{id, op, args}``). Bespoke pastes OSC arguments into Python source text, so base64
-keeps the payload free of quotes and backslashes.
+base64(JSON ``{id, op, args, reply_port}``). Bespoke pastes OSC arguments into Python source text,
+so base64 keeps the payload free of quotes and backslashes.
 
-Replies come back as one or more UDP datagrams, each JSON ``{id, seq, total, data}`` where
+Each client listens on its own reply port (one the OS picks, unless BESPOKE_MCP_REPLY_PORT fixes
+it) and names it in every request, so several MCP servers (one per Claude session) can drive one
+Bespoke. Replies come back as one or more UDP datagrams, each JSON ``{id, seq, total, data}`` where
 ``data`` is base64 of a slice of the reply JSON ``{id, ok, result | error}``.
 """
 
@@ -23,7 +25,7 @@ from pythonosc.osc_message_builder import OscMessageBuilder
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = int(os.environ.get("BESPOKE_MCP_BRIDGE_PORT", "9001"))
-DEFAULT_REPLY_PORT = int(os.environ.get("BESPOKE_MCP_REPLY_PORT", "9002"))
+DEFAULT_REPLY_PORT = int(os.environ.get("BESPOKE_MCP_REPLY_PORT", "0"))  # 0: any free port
 DEFAULT_TIMEOUT = float(os.environ.get("BESPOKE_MCP_TIMEOUT", "2.0"))
 OSC_ADDRESS = "/mcp"
 RECEIVE_BUFFER_BYTES = 8 * 1024 * 1024
@@ -45,8 +47,14 @@ class BridgeTimeout(BridgeError):
     """The bridge did not answer in time."""
 
 
-def encode_request(req_id: int, op: str, args: dict[str, Any] | None) -> bytes:
-    payload = json.dumps({"id": req_id, "op": op, "args": args or {}}).encode("utf-8")
+PORT_IN_USE = (
+    "reply port {port} is in use, probably by another Claude session's bespoke MCP server; "
+    "unset BESPOKE_MCP_REPLY_PORT so each server gets its own port, or close that session's server"
+)
+
+
+def encode_request(req_id: int, op: str, args: dict[str, Any] | None, reply_port: int) -> bytes:
+    payload = json.dumps({"id": req_id, "op": op, "args": args or {}, "reply_port": reply_port}).encode("utf-8")
     builder = OscMessageBuilder(address=OSC_ADDRESS)
     builder.add_arg(base64.b64encode(payload).decode("ascii"), OscMessageBuilder.ARG_TYPE_STRING)
     return builder.build().dgram
@@ -92,7 +100,12 @@ class BridgeClient:
             # buffer would drop most of a large dump_patch before we read it.
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RECEIVE_BUFFER_BYTES)
-            sock.bind((self.host, self.reply_port))
+            try:
+                sock.bind((self.host, self.reply_port))
+            except OSError:
+                sock.close()
+                raise BridgeError(PORT_IN_USE.format(port=self.reply_port)) from None
+            self.reply_port = sock.getsockname()[1]
             loop = asyncio.get_running_loop()
             self._transport, _ = await loop.create_datagram_endpoint(lambda: _ReplyProtocol(self), sock=sock)
 
@@ -111,7 +124,7 @@ class BridgeClient:
         req_id = next(self._ids)
         future = asyncio.get_running_loop().create_future()
         self._pending[req_id] = _Pending(future)
-        self._transport.sendto(encode_request(req_id, op, args), (self.host, self.bridge_port))
+        self._transport.sendto(encode_request(req_id, op, args, self.reply_port), (self.host, self.bridge_port))
         timeout = self.timeout if timeout is None else timeout
         try:
             reply = await asyncio.wait_for(future, timeout)

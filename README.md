@@ -6,7 +6,7 @@ create modules, patch cables, set controls, write sequencer patterns.
 
 ```
 Claude ──stdio──▶ server/server.py ──OSC/UDP :9001──▶ BespokeSynth
-                                   ◀──UDP :9002─────   └─ script module running mcp_bridge.py
+                                   ◀──UDP (own port)─  └─ script module running mcp_bridge.py
                                                           └─ imports bridge/bespoke_mcp_bridge.py
 ```
 
@@ -88,9 +88,11 @@ You also need Python 3.10+ and [uv](https://docs.astral.sh/uv/).
    ln -s "$PWD/skills/bespoke-patching" ~/.claude/skills/bespoke-patching
    ```
 
-Ports: `BESPOKE_MCP_BRIDGE_PORT` and `BESPOKE_MCP_REPLY_PORT` on the server side, `IN_PORT` and
-`REPLY_ADDR` in `bridge/bespoke_mcp_bridge.py`. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in
-seconds (default 2).
+Ports: the bridge listens on `IN_PORT` (9001) in `bridge/bespoke_mcp_bridge.py`, which the server
+reaches through `BESPOKE_MCP_BRIDGE_PORT`. Each server receives replies on a port the OS picks and
+names it in every request, so several Claude sessions, each with its own server, can drive one
+Bespoke at once. Set `BESPOKE_MCP_REPLY_PORT` only if you need a fixed reply port; two servers can't
+share one. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in seconds (default 2).
 
 ## Tools
 

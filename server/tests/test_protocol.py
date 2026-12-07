@@ -55,6 +55,33 @@ async def test_concurrent_calls(fake_bespoke):
         client.close()
 
 
+async def test_two_clients_each_get_their_own_replies(fake_bespoke):
+    # one MCP server per Claude session, all driving the same Bespoke
+    bridge, bridge_port, _ = fake_bespoke
+    first, second = BridgeClient(bridge_port=bridge_port), BridgeClient(bridge_port=bridge_port)
+    try:
+        await first.call("create_module", {"type": "oscillator", "x": 0, "y": 0})
+        both = await asyncio.gather(*(c.call("get_modules") for c in (first, second) for _ in range(5)))
+        assert all("oscillator" in modules for modules in both)
+        assert first.reply_port != second.reply_port
+    finally:
+        first.close()
+        second.close()
+
+
+async def test_fixed_reply_port_in_use_says_so(fake_bespoke):
+    bridge, bridge_port, reply_port = fake_bespoke
+    first = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
+    second = BridgeClient(bridge_port=bridge_port, reply_port=reply_port)
+    try:
+        await first.call("ping")
+        with pytest.raises(BridgeError, match=f"reply port {reply_port} is in use"):
+            await second.call("ping")
+    finally:
+        first.close()
+        second.close()
+
+
 async def test_timeout_explains_likely_causes():
     client = BridgeClient(bridge_port=free_udp_port(), reply_port=free_udp_port(), timeout=0.2)
     try:

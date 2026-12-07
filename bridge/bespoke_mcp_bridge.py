@@ -7,9 +7,10 @@ the stub, so none of their editing rules apply here.
 
 Protocol: each request is one OSC message, address /mcp, with one string argument holding
 base64(JSON {id, op, args}). Bespoke pastes OSC arguments into Python source text, and base64 keeps
-that text free of quotes and backslashes. Replies go to 127.0.0.1:9002 as one or more UDP datagrams,
-each JSON {id, seq, total, data}, where data is base64 of a slice of the reply JSON
-{id, ok, result | error}.
+that text free of quotes and backslashes. Each request names its reply_port, so several MCP servers
+(one per Claude session) can drive one Bespoke; replies go to 127.0.0.1:<reply_port> (9002 when the
+request doesn't say) as one or more UDP datagrams, each JSON {id, seq, total, data}, where data is
+base64 of a slice of the reply JSON {id, ok, result | error}.
 
 Needs a Bespoke build with the extended scripting API (the scripting-api branch of
 adamribaudo/BespokeSynth); the stock release lacks the calls used here, and the bridge refuses to start.
@@ -27,9 +28,10 @@ import sys
 import bespoke
 import module
 
-VERSION = "11"
+VERSION = "12"
 IN_PORT = 9001
-REPLY_ADDR = ("127.0.0.1", 9002)
+REPLY_HOST = "127.0.0.1"
+REPLY_PORT = 9002  # for requests that don't name their reply_port
 CHUNK_BYTES = 30000
 ADDRESS = "/mcp"
 NEEDS_BUILD = (
@@ -303,7 +305,7 @@ def reload_bridge(namespace):
     old = namespace.get("_mcp_bridge")
     try:
         fresh = importlib.reload(sys.modules[__name__])
-        new = fresh.Bridge(old.script, old.in_port, old.reply_addr, namespace=namespace)
+        new = fresh.Bridge(old.script, old.in_port, namespace=namespace)
     except Exception as e:
         old.script.output(f"mcp bridge reload failed, still running {VERSION}: {type(e).__name__}: {e}")
         return
@@ -313,12 +315,11 @@ def reload_bridge(namespace):
 
 
 class Bridge:
-    def __init__(self, script, in_port=IN_PORT, reply_addr=REPLY_ADDR, namespace=None):
+    def __init__(self, script, in_port=IN_PORT, namespace=None):
         if not hasattr(bespoke, "get_plugins"):
             raise RuntimeError(NEEDS_BUILD.format(missing="get_plugins"))
         self.script = script  # the ScriptModule running the stub
         self.in_port = in_port
-        self.reply_addr = reply_addr
         # the stub's globals: Bespoke runs every script in __main__
         self.namespace = vars(__main__) if namespace is None else namespace
         self._script_index = None
@@ -337,8 +338,9 @@ class Bridge:
     def on_osc(self, msg):
         """Never raises: after one uncaught error Bespoke silently stops delivering OSC to the script."""
         try:
-            for datagram in self.handle(msg):
-                self.sock.sendto(datagram, self.reply_addr)
+            port, datagrams = self.handle(msg)
+            for datagram in datagrams:
+                self.sock.sendto(datagram, (REPLY_HOST, port))
         except Exception as e:
             try:
                 self.script.output(f"mcp bridge send failed: {e}")
@@ -346,14 +348,15 @@ class Bridge:
                 pass
 
     def handle(self, text):
-        """Reply datagrams for one request text ("/mcp <base64 json>"). Never raises."""
-        req_id = None
+        """(reply port, reply datagrams) for one request text ("/mcp <base64 json>"). Never raises."""
+        req_id, port = None, REPLY_PORT
         try:
             address, _, payload = text.partition(" ")
             if address != ADDRESS:
-                return []
+                return port, []
             request = json.loads(base64.b64decode(payload.strip()).decode("utf-8"))
             req_id = request.get("id")
+            port = int(request.get("reply_port") or REPLY_PORT)
             self.leave_script_line()
             op = self.ops.get(request.get("op"))
             if op is None:
@@ -362,7 +365,7 @@ class Bridge:
                 reply = {"id": req_id, "ok": True, "result": op(request.get("args") or {})}
         except Exception as e:
             reply = {"id": req_id, "ok": False, "error": f"{type(e).__name__}: {e}"}
-        return self.chunks(req_id, reply)
+        return port, self.chunks(req_id, reply)
 
     @staticmethod
     def chunks(req_id, reply):
