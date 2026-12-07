@@ -70,7 +70,11 @@ Measure on scratch copies, never on the user's instance: nothing in their patch 
 3. Read every copy at once with `dump_patch`: each plugin's `changed_parameters` shows the
    text for its values (parameters left at their default aren't listed).
 4. Refine where needed: choices need a value inside every option (sample more finely until
-   each name shows up), and curves need enough points to interpolate.
+   each name shows up), and curves need enough points to interpolate. Options aren't always
+   evenly spaced, and the very top (1.0) may be an option of its own or wrap to the first one,
+   so probe between neighbours and record a value well inside each option's measured range,
+   not a value derived from a formula. To read a few copies, `get_plugin_parameters` with a
+   query works too, as long as it's a separate step after the sets.
 5. Watch for parameters whose text depends on another (a delay time shown in ms only in its
    "ms" sync mode); measure those with the other parameter fixed, and say so in the note.
 6. Delete the copies.
