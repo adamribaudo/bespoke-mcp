@@ -35,6 +35,12 @@ Only leave a module unconnected when the user asks for that, and say so.
 - Effects with feedback (delays, frequency shifters, long reverbs) and high filter resonance can
   run away. Start with moderate feedback and mix, and raise them in steps.
 - Keep a `gain` before `output`. Don't raise levels above their defaults unless asked.
+- To leave an effect switched off for the user to try, say which switch: an effectchain's own
+  `enabled` bypasses everything in it, while each effect inside still shows its own `enabled` as
+  on. A user who turns up an effect in a bypassed chain hears no change and reports the effect as
+  broken.
+- A module whose output isn't cabled anywhere usually isn't processed at all, so a test chain or
+  a meter must end in a real target before its readings mean anything.
 - After each change, report it in signal-path terms ("FreqEcho now sits between the filter and
   the gain, 30% wet") so the user can listen for it.
 
