@@ -30,7 +30,7 @@ import bespoke
 import midicontroller
 import module
 
-VERSION = "16"
+VERSION = "17"
 IN_PORT = 9001
 REPLY_HOST = "127.0.0.1"
 REPLY_PORT = 9002  # for requests that don't name their reply_port
@@ -43,6 +43,7 @@ NEEDS_BUILD = (
 # Bespoke's own panels and helpers, which every patch has: left out of dump_patch unless asked for
 INTERNAL_TYPES = {"", "userprefseditor"}  # "": the quick-spawn menu and save panel, which have no type
 PLUGIN_TYPES = {"plugin", "vstplugin"}  # module type of a hosted VST/VST3/AU plugin
+NOTE_CANVAS_TYPES = {"notecanvas", "notelooper"}  # modules that record and play notes on a piano roll
 PITCH_BEND_CONTROL = 999  # MIDI_PITCH_BEND_CONTROL_NUM: the control number Bespoke gives pitch bend
 # a control family such as tone0..tone31 is shown as one list once it has this many members
 FAMILY_MIN = 4
@@ -299,6 +300,17 @@ def sparse_grid(grid):
     return {"cols": grid["cols"], "rows": grid["rows"], "cells": cells}
 
 
+def canvas_notes(found):
+    """A notecanvas's or notelooper's notes: loop length in measures, and [start, length, pitch,
+    velocity] per note, start and length in measures, sorted by start."""
+    canvas = found.get_canvas_notes()
+    notes = sorted(
+        [compact(n["start"]), compact(n["end"] - n["start"]), n["pitch"], compact(n["velocity"])]
+        for n in canvas["notes"]
+    )
+    return {"measures": compact(canvas["measures"]), "notes": notes}
+
+
 def reload_bridge(namespace):
     """Re-import this module and swap a new Bridge into the stub's globals (run via schedule_call).
 
@@ -470,6 +482,10 @@ class Bridge:
             info["grids"] = grids
         if info["type"] in PLUGIN_TYPES:
             info["plugin"] = self.plugin_summary(found)
+        if info["type"] in NOTE_CANVAS_TYPES:
+            notes = canvas_notes(found)
+            if notes["notes"] or not compact_form:
+                info["notes"] = notes
         return info
 
     def grids(self, path):

@@ -188,6 +188,22 @@ def test_dump_shows_labels_and_folds_numbered_families(bridge):
     assert entry["grids"] == {"notegrid": {"cols": 8, "rows": 4, "cells": [[5, 2, 0.75]]}}  # empty grids left out
 
 
+def test_note_canvas_notes_are_shown(bridge):
+    looper = bridge.patch.add("notelooper", controls={})
+    looper.canvas_measures = 2.0
+    looper.canvas_notes = [
+        {"start": 0.5, "end": 0.625, "pitch": 64, "velocity": 0.787},
+        {"start": 0.0, "end": 0.12345, "pitch": 60, "velocity": 0.5},
+    ]
+    module = result(bridge, "get_module", {"path": "notelooper"})
+    assert module["notes"] == {"measures": 2, "notes": [[0, 0.1235, 60, 0.5], [0.5, 0.125, 64, 0.787]]}
+    empty = bridge.patch.add("notecanvas", controls={})
+    dump = result(bridge, "dump_patch", {"controls": "none"})
+    shown = {m["path"]: m.get("notes") for m in dump["modules"]}
+    assert shown["notelooper"]["notes"] and shown[empty.name] is None  # empty canvases left out
+    assert result(bridge, "get_module", {"path": empty.name})["notes"] == {"measures": 1, "notes": []}
+
+
 def test_grids_read_and_write(bridge):
     seq = bridge.patch.add("notesequencer", controls={})
     seq.grids["notegrid"] = [[0.0] * 4 for _ in range(3)]

@@ -127,6 +127,9 @@ class FakeModule:
         # audio output index -> function(read number) -> channels; outputs not listed are silent
         self.audio: dict = {}
         self.audio_reads = 0
+        # notecanvas / notelooper: [{"start", "end" (measures), "pitch", "velocity"}]
+        self.canvas_measures = 1.0
+        self.canvas_notes: list[dict] = []
 
     # -- the scripting API (stock calls and the scripting-api branch's additions) --
     def get_name(self):
@@ -169,6 +172,11 @@ class FakeModule:
     def get_cable_sources(self):
         kind = "modulator" if self.type == "lfo" else "audio"
         return [{"index": i, "type": kind, "targets": list(c)} for i, c in enumerate(self.cables)]
+
+    def get_canvas_notes(self):
+        if self.type not in ("notecanvas", "notelooper"):
+            raise ValueError(f"{self.name} has no note canvas")
+        return {"measures": self.canvas_measures, "notes": list(self.canvas_notes)}
 
     def get_audio_buffer(self, index):
         self._source(index)

@@ -51,6 +51,11 @@ is the note length as a fraction of the step; each step holds one note, so setti
 replaces the step's note. Its "velocitygrid" has one row: velocity 0-1 per step. The step
 count is the "length" control; the hidden tone# controls name each step's pitch (list_controls
 with include_hidden). Write patterns with set_grid (clear=True to start from empty).
+In "chromatic" notemode a row is a semitone: pitch = row + 12 * octave. A notecanvas or
+notelooper records what it's fed (notelooper: while "write" is on); dump_patch shows its "notes"
+as [start, length, pitch, velocity], start and length in measures, plus the loop's "measures".
+To turn recorded notes into a notesequencer pattern, pick a step interval that fits the starts,
+use chromatic mode and set one cell per step (a step holds one note, so chords keep only one).
 
 Plugins: VST/VST3/AU plugins that Bespoke has scanned are hosted in plugin modules.
 list_plugins finds them; create_module accepts a plugin's name and makes a module named after

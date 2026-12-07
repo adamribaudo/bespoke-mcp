@@ -9,7 +9,7 @@ This page lists what the bridge needed that stock Bespoke's scripting API doesn'
 additions that provide it. They live on the
 [`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api),
 written to be proposed upstream: seven files, almost all of it in
-`Source/ScriptModule_PythonInterface.i` (+641 / −11 lines in all). Existing calls keep their behaviour.
+`Source/ScriptModule_PythonInterface.i` (+666 / −11 lines in all). Existing calls keep their behaviour.
 
 ## Summary
 
@@ -18,7 +18,7 @@ written to be proposed upstream: seven files, almost all of it in
 | [Controls](#controls) | Visible controls only; values as bare floats; no type, range, labels or defaults; `me.set` is queued | `get_controls(include_hidden)`, `get_control_info`, `set_control`, `set_control_label` |
 | [Modules](#modules) | No list of module types; `module.create` can't make effects; no way to ask a module its type or full path | `get_module_types`, `module.spawn`, `get_path`, `get_type`, `get_category`, `get_settings` |
 | [Cables](#cables) | Targets flattened across outputs; one cable per output; a cable can't be removed, and a mistyped target silently cuts the signal | `get_cable_sources`, `add_cable`, `remove_cable`, `clear_cables` |
-| [Grids](#grids) | Step calls for four sequencer types | `get_grids`, `set_grid_cell` for any module |
+| [Grids](#grids) | Step calls for four sequencer types; a notecanvas can be written but not read | `get_grids`, `set_grid_cell` for any module; `get_canvas_notes` |
 | [Saving](#saving) | None | `save_patch` |
 | [Plugins](#plugins) | Can't load a plugin, list installed ones, or see a plugin's parameters | `get_plugins`, plugin names in `module.spawn`, `get_plugin_info`, `get_plugin_parameters`, `plugin_text_for_value` |
 | [Audio](#audio) | No access to audio | `get_audio_buffer` |
@@ -119,9 +119,13 @@ general way to read or write those, or to read a whole pattern at once.
 
 - `get_grids()` → `[{name, cols, rows, values}]` for every grid on the module.
 - `set_grid_cell(name, col, row, value)`, which notifies the module the same way a click does.
+- `get_canvas_notes()` → `{measures, notes: [{start, end, pitch, velocity}]}` for a `notecanvas`
+  or `notelooper`, which keep their notes on a piano-roll canvas rather than a grid. Stock
+  scripts can add notes to a notecanvas but can't read any back.
 
 **What it enables:** the dump includes each sequencer's pattern as a short list of set cells,
-and the model can write patterns through one tool for any grid-based module.
+and the model can write patterns through one tool for any grid-based module. A phrase recorded
+into a notelooper shows in the dump too, so it can be copied into a step sequencer or edited.
 
 ## Saving
 
