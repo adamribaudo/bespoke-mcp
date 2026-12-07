@@ -13,7 +13,8 @@ if not defined SRC set "SRC=%~dp0..\..\BespokeSynth"
 set "OUT=%SRC%\build\Source\BespokeSynth_artefacts\Release"
 set "RUN=%SRC%\build\run"
 if exist "%OUT%\BespokeSynth.exe" (
-   robocopy "%OUT%" "%RUN%" /MIR /R:0 /W:0 /NJH /NJS /NFL /NDL /NP >nul
+   rem retries: a Bespoke that was just closed can take a few seconds to let go of its files
+   robocopy "%OUT%" "%RUN%" /MIR /R:10 /W:1 /NJH /NJS /NFL /NDL /NP >nul
    if errorlevel 8 (echo Couldn't update %RUN%: is the dev build of Bespoke still running? Close it and try again. & pause & exit /b 1)
 )
 if not exist "%RUN%\BespokeSynth.exe" (echo No dev build: run scripts\build-bespoke.cmd first & pause & exit /b 1)
