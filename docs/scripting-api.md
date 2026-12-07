@@ -8,8 +8,8 @@ tweak a few known controls, not for a tool that has to discover and edit an arbi
 This page lists what the bridge needed that stock Bespoke's scripting API doesn't offer, and the
 additions that provide it. They live on the
 [`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api),
-written to be proposed upstream: five files, almost all of it in
-`Source/ScriptModule_PythonInterface.i` (+513 / −4 lines in all). Existing calls keep their behaviour.
+written to be proposed upstream: seven files, almost all of it in
+`Source/ScriptModule_PythonInterface.i` (+641 / −11 lines in all). Existing calls keep their behaviour.
 
 ## Summary
 
@@ -22,6 +22,8 @@ written to be proposed upstream: five files, almost all of it in
 | [Saving](#saving) | None | `save_patch` |
 | [Plugins](#plugins) | Can't load a plugin, list installed ones, or see a plugin's parameters | `get_plugins`, plugin names in `module.spawn`, `get_plugin_info`, `get_plugin_parameters`, `plugin_text_for_value` |
 | [Audio](#audio) | No access to audio | `get_audio_buffer` |
+| [MIDI mappings](#midi-mappings) | Can add a mapping but not list or remove one; a scripted cable maps nothing; can't choose the device | `get_connections`, `remove_connection`, `get_recent_input`, `get_devices`, `get_device`, `set_device` on midicontrollers |
+| [Fix: modules with a second base](#fix-modules-with-a-second-base) | Importing `midicontroller`, `sampleplayer`, `drumplayer`, `vstplugin` or `beats` corrupts calls on those modules | `py::multiple_inheritance()` on their bindings |
 
 On the test patch below, these took `dump_patch` (the bridge's view of the whole patch) from about
 2,700 tokens, without the sequencer pattern, to about 530 tokens, with it.
@@ -190,6 +192,59 @@ for every audio output, without inserting meter modules into the patch.
 where along a chain the sound stops, and `probe_audio` measures one output: peak and RMS,
 clipping, DC offset, dominant frequency and octave bands (the analysis runs in the MCP server,
 not in Bespoke).
+
+## MIDI mappings
+
+**Stock:**
+
+- `midicontroller.set_connection(type, control, path, ...)` adds a mapping, but nothing reads
+  them back: a script can't list a controller's mappings or remove one.
+- Mapping from a script by cable doesn't work: `add_cable` from a midicontroller's layout output
+  draws the cable, but `MidiController::PostRepatch` creates the mapping only for a cable a person
+  dragged (`fromUserClick`). The script gets no error, and the knob does nothing.
+- A script can't choose a midicontroller's device. Its "controller" dropdown connects only when
+  a person picks from the open menu (`DropdownUpdated` checks for the modal dropdown); set from a
+  script, it snaps back to the current device. So a script could add mappings that never fire.
+- `add_script_listener` passes incoming messages to the script's `on_midi`, but without saying
+  which controller sent them, and a listener can't be removed, so a bridge that reloads would
+  collect duplicates.
+
+**Added (on midicontroller objects):**
+
+- `get_connections()` → every mapping: `{type, control, channel, page, pageless, path, special,
+  control_type, value, midi_off, midi_on, scale, increment, twoway, feedback}`; type is "cc",
+  "note", "program" or "pitchbend", channel −1 for any.
+- `remove_connection(type, control, channel=-1, page=0)` → whether there was one.
+- `get_recent_input(seconds=5)` → each message received in the last `seconds`, newest first:
+  `{type, control, value, seconds_ago}`. It reads the activity time and value the controller
+  already records for every possible message (`ControlLayoutElement`, used to light up the
+  layout display).
+- `get_devices()` → the MIDI input names the "controller" dropdown offers; `get_device()` → the
+  connected one, or "".
+- `set_device(name)` connects to that input, as picking it from the dropdown does; an unknown name
+  raises `ValueError` listing the devices.
+- Supporting changes: `MidiController::GetConnections()` and `SetDevice()`, and
+  `RemoveConnection()` moves from private to public.
+
+**What it enables:** `set_midi_device` connects a new midicontroller; `midi_status` shows each device's mappings and what was just moved;
+`map_midi` maps by message or by touch (the user moves the control, the tool picks the latest
+move on any controller); `unmap_midi` removes a mapping.
+
+## Fix: modules with a second base
+
+**Stock:** `MidiController`, `SamplePlayer`, `DrumPlayer`, `VSTPlugin` and `Beats` inherit from
+another class before `IDrawableModule`, so their `IDrawableModule` part sits at an offset inside
+the object. Their bindings don't declare `py::multiple_inheritance()`, so pybind11 assumes there
+is no offset. Once a script imports one of their Python modules (`import midicontroller`),
+pybind11 starts handing out the most-derived type for those modules, and every inherited module
+call on them (`get_path`, `get_cable_sources`, ...) runs on the wrong address: a
+`MemoryError: bad allocation` from a garbage string, or a crash. Without the import, nothing is
+downcast, which is why scripts haven't hit it.
+
+**Changed:** the five class declarations pass `py::multiple_inheritance()`.
+
+**What it enables:** the bridge imports `midicontroller` for the MIDI tools and can still inspect
+every module in the patch.
 
 ## Measured effect
 

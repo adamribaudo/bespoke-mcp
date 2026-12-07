@@ -108,6 +108,33 @@ it behaves, then per parameter (with its control name): the options and a value 
 or the text at enough values to interpolate, and the default. Keep prose for what a table can't
 hold, such as dependencies between parameters or parameters better left alone.
 
+## MIDI controllers
+
+The user names a control on their hardware ("knob 2", "the mod wheel", "the S button on track
+3"); you need its MIDI message. Two ways to get it:
+
+- **A device note.** Notes on MIDI devices live in `controllers/` next to this file, one per
+  device, named `<manufacturer>-<device>.md` in lowercase with hyphens, e.g.
+  `controllers/korg-nanokontrol2.md`. Each maps the device's printed labels to messages. Look for
+  the device's note (the midicontroller's "device" in `midi_status`) before mapping by label.
+- **Touch.** With no note, or when the label is ambiguous, ask the user to move the control, then
+  call `map_midi` without type/control. Check `learned` (and `also_moved`) in the reply before
+  saying it's done.
+
+Either way, then ask the user to move it and read the target with `get_control`: the value
+should have changed. If it hasn't, the device may be on another channel or scene than the note
+assumes; map by touch instead. Before mapping, check `midi_status` for an existing mapping of
+that message, and say so if it already drives something.
+
+### Writing a device note
+
+When the user maps by touch on a device with no note, offer to write one. Ask them to move each
+control in turn, in an order you both know (knobs 1 to 8, then faders 1 to 8, ...), reading
+`midi_status` (recent_input, with seconds) after each group. Record per group: the printed
+label, the message type, the control numbers (or the note numbers for keys and pads), the
+channel if it isn't the default, and what a press sends for buttons (momentary or toggle: does
+release send 0?). Give the device, the scene or mode it was in, and the date.
+
 ## Saving
 
 Changes are live but unsaved. Call `save_patch` only when the user asks to keep the patch.

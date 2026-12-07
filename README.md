@@ -99,7 +99,8 @@ share one. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in seconds (default 2
 `ping`, `dump_patch`, `list_modules`, `list_module_types`, `get_module`, `list_controls`,
 `get_control`, `set_control`, `create_module`, `delete_module`, `rename_module`, `move_module`,
 `connect`, `disconnect`, `get_settings`, `get_grid`, `set_grid`, `list_plugins`,
-`get_plugin_parameters`, `set_plugin_parameter`, `probe_audio`, `save_patch`, `transport`,
+`get_plugin_parameters`, `set_plugin_parameter`, `probe_audio`, `midi_status`, `set_midi_device`,
+`map_midi`, `unmap_midi`, `save_patch`, `transport`,
 `set_tempo`, `reload_bridge`, plus a `bespoke_primer` prompt. The server's instructions (the
 primer in `server/server.py`) explain paths, cable types and sequencer grids to the model.
 

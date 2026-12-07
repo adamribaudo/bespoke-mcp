@@ -254,6 +254,66 @@ class FakeModule:
         self.grids[name][row][col] = value
 
 
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+
+def pitch_to_name(pitch):
+    return f"{NOTE_NAMES[pitch % 12]}{pitch // 12 - 2}"  # Bespoke's NoteName: middle C (60) is C3
+
+
+class FakeMidiController(FakeModule):
+    """A midicontroller: the stock set_connection plus the scripting-api branch's mapping calls."""
+
+    # the pybind enums, as names
+    Control, Note, Program, PitchBend = "cc", "note", "program", "pitchbend"
+    Slider, SetValue, Toggle, Direct, SetValueOnRelease, Default = (
+        "slider", "setvalue", "toggle", "direct", "setvalueonrelease", "default")
+
+    devices = ["Keystation 49 MK3", "nanoKONTROL2", "all input", "keyboard", "monome", "osccontroller"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.device = ""
+        self.connections: list[dict] = []
+        self.inputs: list[dict] = []  # what get_recent_input reports, newest first
+
+    def set_connection(self, messageType, control, controlPath, controlType="default", value=0, channel=-1, page=0,
+                       midi_off=0, midi_on=127, scale=False, blink=False, increment=0, twoway=True,
+                       feedbackControl=-1, isPageless=False):
+        if controlPath not in self.patch.controls:
+            return  # FindUIControl found nothing: no mapping, no error
+        self.connections.append({
+            "type": messageType, "control": control, "channel": channel, "page": page, "pageless": isPageless,
+            "path": controlPath, "special": False,
+            "control_type": "slider" if controlType == "default" else controlType, "value": value,
+            "midi_off": midi_off, "midi_on": midi_on, "scale": scale, "increment": increment, "twoway": twoway,
+            "feedback": feedbackControl})
+
+    def get_connections(self):
+        return [dict(c) for c in self.connections]
+
+    def remove_connection(self, messageType, control, channel=-1, page=0):
+        for c in self.connections:
+            if (c["type"], c["control"], c["channel"]) == (messageType, control, channel) and (c["page"] == page or c["pageless"]):
+                self.connections.remove(c)
+                return True
+        return False
+
+    def get_recent_input(self, seconds=5.0):
+        return [dict(i) for i in self.inputs if i["seconds_ago"] <= seconds]
+
+    def get_devices(self):
+        return list(self.devices)
+
+    def get_device(self):
+        return self.device
+
+    def set_device(self, device):
+        if device not in self.devices:
+            raise ValueError(f"no MIDI input named '{device}'; devices: {', '.join(self.devices)}")
+        self.device = device
+
+
 class FakePatch:
     def __init__(self, stock: bool = False):
         self.stock = stock  # a stock Bespoke release, without the scripting-api branch's additions
@@ -286,7 +346,8 @@ class FakePatch:
         return f"{base}{n}"
 
     def add(self, type_name: str, x=0, y=0, controls=None, name=None) -> FakeModule:
-        mod = FakeModule(self, self.unique(name or type_name), type_name, x, y)
+        cls = FakeMidiController if type_name == "midicontroller" else FakeModule
+        mod = cls(self, self.unique(name or type_name), type_name, x, y)
         self.modules[mod.name] = mod
         for key, value in (controls if controls is not None else {"volume": 0.5}).items():
             self.controls[f"{mod.name}~{key}"] = value
@@ -370,6 +431,7 @@ class FakePatch:
             get_measure=lambda: 3,
             get_measure_time=lambda: 3.25,
             get_time_sig_ratio=lambda: 1.0,
+            pitch_to_name=pitch_to_name,
         )
         if not self.stock:
             api.get_module_types = lambda: list(MODULE_TYPES)
@@ -395,6 +457,13 @@ class FakePatch:
         if not self.stock:
             api.spawn = self.spawn
         return api
+
+    def midicontroller_api(self):
+        def get(path):
+            found = self.modules.get(path)
+            return found if isinstance(found, FakeMidiController) else None
+
+        return types.SimpleNamespace(get=get)
 
     def me_api(self):
         patch = self
@@ -462,6 +531,7 @@ class LoadedBridge:
 def load_bridge(patch: FakePatch, monkeypatch) -> LoadedBridge:
     monkeypatch.setitem(sys.modules, "bespoke", patch.bespoke_api())
     monkeypatch.setitem(sys.modules, "module", patch.module_api())
+    monkeypatch.setitem(sys.modules, "midicontroller", patch.midicontroller_api())
     namespace = {THIS_NAME: patch.me_api()}
     stub = STUB_PATH.read_text(encoding="utf-8").replace("__MCP_DIR__", str(MCP_DIR))
     code = instrument(stub)

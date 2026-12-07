@@ -73,6 +73,13 @@ stops; a sequence can read "silent" between notes, so confirm with a 1-2 s probe
 probe_audio measures one output: levels, clipping, dominant frequency and octave bands. After a
 change, probe the output it should affect and say what you measured.
 
+MIDI: each MIDI device has a midicontroller module (create_module("midicontroller"), then
+set_midi_device; setting its "controller" dropdown doesn't connect). Map its knobs, faders, buttons and keys to
+controls with map_midi, never connect(): a cable from a midicontroller output only becomes a
+mapping when a person drags it. midi_status lists each device's mappings and what was just
+moved, so the user can map by touch: they move the control, you call map_midi without naming
+it. After mapping, have them move it and check the target control's value with get_control.
+
 Workflow: ping (checks Bespoke is reachable), dump_patch to see what exists, list_module_types to
 find a type, then create, connect and set controls. list_controls gives each control's type,
 range, current display value and, for dropdowns, the option labels; set_control accepts a number
@@ -84,6 +91,7 @@ TEXT_SETTLE = 0.15  # seconds for a plugin whose text follows its setting to sho
 AUDIO_HISTORY_SECONDS = 0.1  # how much audio each output keeps (Bespoke's VIZ_BUFFER_SECONDS)
 AUDIO_READ_GAP = AUDIO_HISTORY_SECONDS  # wait between reads, so they follow on from each other
 MAX_PROBE_READS = 50
+MIDI_POLL = 0.25  # seconds between looks at a controller's input while waiting for a move
 PLUGIN_LOAD_WAIT = float(os.environ.get("BESPOKE_MCP_PLUGIN_WAIT", "10"))  # seconds to wait for a plugin to load
 
 mcp = MCPServer("bespoke", instructions=PRIMER)
@@ -159,6 +167,116 @@ async def probe_audio(module: str, output: int = 0, duration: float = 0.5) -> di
             await asyncio.sleep(AUDIO_READ_GAP)
         snapshots.append(Snapshot.decode(await _call("audio_buffer", path=module, output=output)))
     return {"module": module, "output": output, **analyze(snapshots)}
+
+
+MidiType = Literal["cc", "note", "program", "pitchbend"]
+
+
+@mcp.tool()
+async def midi_status(controller: str | None = None, seconds: float = 5) -> list:
+    """Each midicontroller module (one per MIDI device): its device, layout, every mapping, and
+    the messages it received in the last `seconds` (newest first, with seconds_ago).
+
+    A mapping ties a message (type "cc", "note", "program" or "pitchbend", its control number,
+    channel "any" or 1-16, page) to the control path it drives; one message can drive several.
+    """
+    return await _call("midi_status", path=controller, seconds=seconds)
+
+
+async def _only_controller(controller: str | None) -> str:
+    if controller:
+        return controller
+    paths = [c["path"] for c in await _call("midi_status", seconds=0)]
+    if len(paths) == 1:
+        return paths[0]
+    if not paths:
+        raise ToolError("the patch has no midicontroller: create_module('midicontroller'), then set_midi_device")
+    raise ToolError(f"several midicontrollers ({', '.join(paths)}): say which with controller=")
+
+
+@mcp.tool()
+async def set_midi_device(device: str, controller: str | None = None) -> dict:
+    """Connect a midicontroller module to a MIDI input device, by the name its "controller"
+    dropdown shows (e.g. "nanoKONTROL2"); an unknown name lists the devices. Use this rather than
+    set_control on the dropdown, which doesn't connect. Mappings work only once a device is set."""
+    controller = await _only_controller(controller)
+    return await _call("set_midi_device", path=controller, device=device)
+
+
+@mcp.tool()
+async def map_midi(
+    target: str,
+    controller: str | None = None,
+    type: MidiType | None = None,
+    control: int | None = None,
+    channel: int = -1,
+    page: int = 0,
+    control_type: Literal["default", "slider", "setvalue", "toggle", "direct", "setvalueonrelease"] = "default",
+    value: float | None = None,
+    learn_seconds: float = 30,
+    wait: float = 15,
+) -> dict:
+    """Map a MIDI control (knob, fader, button, key, pitch bend) to a control path such as
+    "oscillator~vol". Use this, not connect(): a cable from a midicontroller output only becomes a
+    mapping when a person drags it.
+
+    Say which control either way:
+    - By message: type and control number (cc 17; note 60), plus controller when the patch has
+      several midicontrollers. Notes on a device, if you have them, give each label's message.
+    - By touch (no type/control): the control the user most recently moved on any controller in
+      the last learn_seconds; if none moved, waits up to `wait` seconds for one. Ask the user to
+      move the control before calling. The reply names what was learned and anything else that
+      moved, so you can check it was the right one.
+
+    channel -1 matches any. control_type "default" takes the device layout's behaviour (usually
+    slider: the control follows the knob); "setvalue" sets `value` on press, "toggle" flips a
+    checkbox. One message can drive several targets: the reply lists the others.
+    """
+    learned = None
+    also_moved: list = []
+    if type is None and control is None:
+        learned, also_moved = await _learn_midi(controller, learn_seconds, wait)
+        controller, type, control = learned["controller"], learned["type"], learned.get("control")
+    elif type is None or (control is None and type != "pitchbend"):
+        raise ToolError("give both type and control (e.g. type='cc', control=17), or neither to map the control the user moves")
+    else:
+        controller = await _only_controller(controller)
+    result = await _call("map_midi", path=controller, target=target, type=type, control=control, channel=channel,
+                         page=page, control_type=control_type, value=value)
+    if learned:
+        result["learned"] = learned
+        if also_moved:
+            result["also_moved"] = also_moved
+    return result
+
+
+async def _learn_midi(controller: str | None, learn_seconds: float, wait: float) -> tuple[dict, list]:
+    """The most recently moved control, looking back learn_seconds, then waiting up to `wait`."""
+    start = time.monotonic()
+    while True:
+        waited = time.monotonic() - start
+        status = await _call("midi_status", path=controller, seconds=learn_seconds + waited)
+        moved = sorted(
+            ({"controller": c["path"], "device": c["device"], **entry} for c in status for entry in c["recent_input"]),
+            key=lambda m: m["seconds_ago"],
+        )
+        if moved:
+            first = moved[0]
+            same = lambda m: (m["controller"], m["type"], m.get("control")) == (first["controller"], first["type"], first.get("control"))
+            others = [{k: v for k, v in m.items() if k != "value"} for m in moved[1:] if not same(m)]
+            return first, others[:5]
+        if waited >= wait:
+            where = controller or ", ".join(c["path"] for c in status) or "no midicontroller"
+            raise ToolError(f"nothing moved on {where} in the last {learn_seconds:g} s or the {wait:g} s I waited; "
+                            "check midi_status shows the device (set_midi_device), then have the user move the control and try again")
+        await asyncio.sleep(MIDI_POLL)
+
+
+@mcp.tool()
+async def unmap_midi(type: MidiType, control: int | None = None, controller: str | None = None, channel: int = -1, page: int = 0) -> dict:
+    """Remove the mapping for one MIDI message (as midi_status lists it) on a midicontroller."""
+    controller = await _only_controller(controller)
+    return await _call("unmap_midi", path=controller, type=type, control=control, channel=channel, page=page)
 
 
 @mcp.tool()

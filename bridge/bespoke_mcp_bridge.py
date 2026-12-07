@@ -27,9 +27,10 @@ import socket
 import sys
 
 import bespoke
+import midicontroller
 import module
 
-VERSION = "14"
+VERSION = "16"
 IN_PORT = 9001
 REPLY_HOST = "127.0.0.1"
 REPLY_PORT = 9002  # for requests that don't name their reply_port
@@ -42,6 +43,7 @@ NEEDS_BUILD = (
 # Bespoke's own panels and helpers, which every patch has: left out of dump_patch unless asked for
 INTERNAL_TYPES = {"", "userprefseditor"}  # "": the quick-spawn menu and save panel, which have no type
 PLUGIN_TYPES = {"plugin", "vstplugin"}  # module type of a hosted VST/VST3/AU plugin
+PITCH_BEND_CONTROL = 999  # MIDI_PITCH_BEND_CONTROL_NUM: the control number Bespoke gives pitch bend
 # a control family such as tone0..tone31 is shown as one list once it has this many members
 FAMILY_MIN = 4
 FAMILY_NAME = re.compile(r"^(.*?\D)(\d+)$")
@@ -582,6 +584,110 @@ class Bridge:
                 fingerprint = hash(tuple(tuple(ch) for ch in channels))
                 levels.append({"path": path, "output": source["index"], "peak": peak, "fingerprint": fingerprint})
         return levels
+
+    # MIDI mappings live in midicontroller modules, one per device. A cable from a midicontroller's
+    # layout output looks like a mapping but only becomes one when a person drags it, so mappings
+    # are made with set_connection instead.
+
+    def midi_controller(self, path):
+        found = self.find_module(path)
+        if found.get_type() != "midicontroller":
+            raise TypeError(f"{path} is a {found.get_type()} module, not a midicontroller")
+        return midicontroller.get(path)
+
+    def midi_controller_paths(self):
+        return [p for p in bespoke.get_modules() if self.find_module(p).get_type() == "midicontroller"]
+
+    @staticmethod
+    def midi_message(kind, control):
+        """{type, control} for a message, with a note's name; pitch bend has no number."""
+        message = {"type": kind}
+        if kind != "pitchbend":
+            message["control"] = control
+        if kind == "note":
+            message["note"] = bespoke.pitch_to_name(control)
+        return message
+
+    def midi_mapping(self, connection):
+        c = dict(connection)
+        entry = self.midi_message(c["type"], c["control"])
+        entry["channel"] = "any" if c["channel"] < 0 else c["channel"]
+        entry["target"] = c["path"] or ("(hover/hotbind)" if c["special"] else "")
+        entry["control_type"] = c["control_type"]
+        defaults = {"page": 0, "pageless": False, "value": 0, "midi_off": 0, "midi_on": 127, "scale": False,
+                    "increment": 0, "twoway": True, "feedback": -1}
+        for key, default in defaults.items():
+            if c[key] != default:
+                entry[key] = compact(c[key])
+        return entry
+
+    def midi_type_value(self, controller, kind):
+        kinds = {"cc": controller.Control, "note": controller.Note, "program": controller.Program,
+                 "pitchbend": controller.PitchBend}
+        if kind not in kinds:
+            raise ValueError(f"MIDI message type must be one of {', '.join(kinds)}, not {kind!r}")
+        return kinds[kind]
+
+    def op_midi_status(self, args):
+        """Each midicontroller: its device, layout, mappings and the messages received lately."""
+        seconds = float(args.get("seconds", 5))
+        paths = [args["path"]] if args.get("path") else self.midi_controller_paths()
+        status = []
+        for path in paths:
+            controller = self.midi_controller(path)
+            recent = []
+            for received in controller.get_recent_input(seconds):
+                r = dict(received)
+                entry = self.midi_message(r["type"], r["control"])
+                entry["value"] = compact(r["value"])
+                entry["seconds_ago"] = round(r["seconds_ago"], 2)
+                recent.append(entry)
+            status.append({
+                "path": path,
+                "device": controller.get_device() or None,
+                "layout": control_display(bespoke.get_control_info(f"{path}~layout")),
+                "mappings": [self.midi_mapping(c) for c in controller.get_connections()],
+                "recent_input": recent,
+            })
+        return status
+
+    def op_set_midi_device(self, args):
+        path = args["path"]
+        controller = self.midi_controller(path)
+        controller.set_device(args["device"])  # ValueError listing the devices for an unknown name
+        return {"path": path, "device": controller.get_device() or None,
+                "layout": control_display(bespoke.get_control_info(f"{path}~layout"))}
+
+    def op_map_midi(self, args):
+        path, target, kind = args["path"], args["target"], args.get("type", "cc")
+        controller = self.midi_controller(path)
+        bespoke.get_control_info(target)  # set_connection quietly does nothing for a missing control
+        control = PITCH_BEND_CONTROL if kind == "pitchbend" else int(args["control"])
+        control_types = {"slider": controller.Slider, "setvalue": controller.SetValue, "toggle": controller.Toggle,
+                         "direct": controller.Direct, "setvalueonrelease": controller.SetValueOnRelease,
+                         "default": controller.Default}
+        control_type = args.get("control_type", "default")
+        if control_type not in control_types:
+            raise ValueError(f"control_type must be one of {', '.join(control_types)}, not {control_type!r}")
+        channel, page = int(args.get("channel", -1)), int(args.get("page", 0))
+        controller.set_connection(self.midi_type_value(controller, kind), control, target,
+                                  controlType=control_types[control_type], value=args.get("value", 0),
+                                  channel=channel, page=page)
+        mappings = [self.midi_mapping(c) for c in controller.get_connections()]
+        same = [m for m in mappings if m["type"] == kind and m.get("control") == (None if kind == "pitchbend" else control)]
+        return {"path": path, "mapped": next(m for m in reversed(same) if m["target"] == target),
+                "same_message_also_drives": [m["target"] for m in same if m["target"] != target]}
+
+    def op_unmap_midi(self, args):
+        path, kind = args["path"], args.get("type", "cc")
+        controller = self.midi_controller(path)
+        control = PITCH_BEND_CONTROL if kind == "pitchbend" else int(args["control"])
+        channel, page = int(args.get("channel", -1)), int(args.get("page", 0))
+        if not controller.remove_connection(self.midi_type_value(controller, kind), control, channel, page):
+            mapped = [self.midi_mapping(c) for c in controller.get_connections()]
+            raise KeyError(f"{path} has no mapping for {kind} {control} on channel {channel} page {page}; "
+                           f"its mappings: {mapped}")
+        return {"path": path, "removed": self.midi_message(kind, control)}
 
     def op_get_module(self, args):
         return self.module_info(args["path"], "all", args.get("include_hidden", False))
