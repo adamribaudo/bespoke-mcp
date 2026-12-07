@@ -9,7 +9,7 @@ This page lists what the bridge needed that stock Bespoke's scripting API doesn'
 additions that provide it. They live on the
 [`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api),
 written to be proposed upstream: five files, almost all of it in
-`Source/ScriptModule_PythonInterface.i` (+483 / −4 lines in all). Existing calls keep their behaviour.
+`Source/ScriptModule_PythonInterface.i` (+513 / −4 lines in all). Existing calls keep their behaviour.
 
 ## Summary
 
@@ -21,6 +21,7 @@ written to be proposed upstream: five files, almost all of it in
 | [Grids](#grids) | Step calls for four sequencer types | `get_grids`, `set_grid_cell` for any module |
 | [Saving](#saving) | None | `save_patch` |
 | [Plugins](#plugins) | Can't load a plugin, list installed ones, or see a plugin's parameters | `get_plugins`, plugin names in `module.spawn`, `get_plugin_info`, `get_plugin_parameters`, `plugin_text_for_value` |
+| [Audio](#audio) | No access to audio | `get_audio_buffer` |
 
 On the test patch below, these took `dump_patch` (the bridge's view of the whole patch) from about
 2,700 tokens, without the sequencer pattern, to about 530 tokens, with it.
@@ -168,6 +169,27 @@ up the named choices of parameters that plugins don't declare as stepped.
 
 **What it enables:** "add ValhallaFreqEcho after the filter and set the delay to 250 ms" works
 end to end, and the dump shows each plugin and which of its parameters were changed.
+
+## Audio
+
+**Stock:** a script can't see audio at all. It can change a patch but can't tell whether sound
+reaches a cable, how loud it is or what it contains, short of the user listening.
+
+**Added (on module objects):** `get_audio_buffer(index)` → `{sample_rate, channels}`: the audio
+output's recent samples per channel, oldest first. It reads the buffer each audio output already
+keeps to draw its cable's waveform (`IAudioSource::GetVizBuffer()`, or the output's own
+`PatchCableSource::GetOverrideVizBuffer()` for modules with several outputs, such as the
+splitter): `VIZ_BUFFER_SECONDS`, 0.1 s. Nothing is added to the audio path; the read races the
+audio thread exactly as cable drawing does, which at worst tears one snapshot.
+
+**Why the cable's buffer:** Bespoke already decides with it whether a cable carries sound (an
+all-zero buffer hides the cable's waveform), so a script sees what the user sees on the cable,
+for every audio output, without inserting meter modules into the patch.
+
+**What it enables:** the bridge reports every audio output's level in `dump_patch`, which shows
+where along a chain the sound stops, and `probe_audio` measures one output: peak and RMS,
+clipping, DC offset, dominant frequency and octave bands (the analysis runs in the MCP server,
+not in Bespoke).
 
 ## Measured effect
 

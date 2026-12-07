@@ -8,6 +8,7 @@ Run with:  uv --directory server run server.py
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 from typing import Any, Literal
@@ -15,6 +16,7 @@ from typing import Any, Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from audio import Snapshot, analyze, output_signals
 from bridge_client import BridgeClient, BridgeError
 
 PRIMER = """\
@@ -65,6 +67,11 @@ checking the text each set returns; notes on that plugin, if you have them, may 
 get_plugin_parameters lists. To modulate a parameter, cable to "<module>~<control>" using its
 "control" name. dump_patch shows a plugin's name and the parameters changed from defaults.
 
+Hearing: you can't listen, but you can measure. dump_patch gives every audio output's "signal"
+(peak dBFS, "silent" or "not running"), so following the path shows where sound stops.
+probe_audio measures one output: levels, clipping, dominant frequency and octave bands. After a
+change, probe the output it should affect and say what you measured.
+
 Workflow: ping (checks Bespoke is reachable), dump_patch to see what exists, list_module_types to
 find a type, then create, connect and set controls. list_controls gives each control's type,
 range, current display value and, for dropdowns, the option labels; set_control accepts a number
@@ -73,6 +80,9 @@ live but not saved: save_patch writes the patch file when the user wants to keep
 """
 
 TEXT_SETTLE = 0.15  # seconds for a plugin whose text follows its setting to show a new value
+AUDIO_HISTORY_SECONDS = 0.1  # how much audio each output keeps (Bespoke's VIZ_BUFFER_SECONDS)
+AUDIO_READ_GAP = AUDIO_HISTORY_SECONDS  # wait between reads, so they follow on from each other
+MAX_PROBE_READS = 50
 PLUGIN_LOAD_WAIT = float(os.environ.get("BESPOKE_MCP_PLUGIN_WAIT", "10"))  # seconds to wait for a plugin to load
 
 mcp = MCPServer("bespoke", instructions=PRIMER)
@@ -109,8 +119,44 @@ async def dump_patch(
 
     controls="changed" (default) leaves out sliders at their default value; "all" lists every
     control; "none" gives just the modules and cables. include_internal adds Bespoke's own panels.
+
+    Each audio output has a "signal": its peak level in dBFS over the last 0.1 s, "silent", or
+    "not running" (the module isn't being processed; its cable shows leftover audio). Follow the
+    signal path to see where sound stops; probe_audio measures one output in detail.
     """
-    return await _call("dump_patch", controls=controls, include_hidden=include_hidden, include_internal=include_internal)
+    dump = await _call("dump_patch", controls=controls, include_hidden=include_hidden, include_internal=include_internal)
+    first = await _call("audio_levels")
+    await asyncio.sleep(AUDIO_READ_GAP)
+    signals = output_signals(first, await _call("audio_levels"))
+    for module in dump["modules"]:
+        for output in module.get("outputs", []):
+            if output["type"] == "audio" and (module["path"], output["index"]) in signals:
+                output["signal"] = signals[(module["path"], output["index"])]
+    return dump
+
+
+@mcp.tool()
+async def probe_audio(module: str, output: int = 0, duration: float = 0.5) -> dict:
+    """Measure what one audio output (cable source) is sending, over the last `duration` seconds.
+
+    signal: "sound", "silent" or "not running" (leftover audio from a module that isn't being
+    processed). Most modules produce nothing while their output isn't cabled anywhere, so an
+    unconnected output reads "silent". For sound, per channel: peak_db and rms_db in dBFS (0 = full scale), plus
+    clipping (peak at full scale) and dc_offset when present. For the mono mix: dominant_hz
+    (loudest frequency, within a few Hz), centroid_hz (brightness) and bands_db (level per octave
+    band, labelled by centre: "31" ... "16k"; together they add up to the mix's RMS; null below
+    -100 dBFS).
+
+    The output is read every 0.1 s (its history holds ~0.1 s), so a duration of 1-2 s catches
+    notes and drum hits that a short one misses. To check a cable, probe its source module.
+    """
+    reads = max(2, min(MAX_PROBE_READS, math.ceil(duration / AUDIO_HISTORY_SECONDS)))
+    snapshots = []
+    for i in range(reads):
+        if i:
+            await asyncio.sleep(AUDIO_READ_GAP)
+        snapshots.append(Snapshot.decode(await _call("audio_buffer", path=module, output=output)))
+    return {"module": module, "output": output, **analyze(snapshots)}
 
 
 @mcp.tool()

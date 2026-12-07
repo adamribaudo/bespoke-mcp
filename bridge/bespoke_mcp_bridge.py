@@ -17,6 +17,7 @@ adamribaudo/BespokeSynth); the stock release lacks the calls used here, and the 
 """
 
 import __main__
+import array
 import base64
 import importlib
 import json
@@ -28,7 +29,7 @@ import sys
 import bespoke
 import module
 
-VERSION = "13"
+VERSION = "14"
 IN_PORT = 9001
 REPLY_HOST = "127.0.0.1"
 REPLY_PORT = 9002  # for requests that don't name their reply_port
@@ -547,6 +548,40 @@ class Bridge:
         if internal:
             dump["internal_modules_left_out"] = internal
         return dump
+
+    # Audio: every audio output keeps its last ~0.1 s, the history its cable draws. The server does
+    # the analysis, so Bespoke's main thread only copies samples.
+
+    def op_audio_buffer(self, args):
+        """One audio output's recent samples: per channel, base64 of native float32, oldest first."""
+        buffer = self.find_module(args["path"]).get_audio_buffer(int(args.get("output", 0)))
+        return {
+            "sample_rate": buffer["sample_rate"],
+            "channels": [base64.b64encode(array.array("f", ch).tobytes()).decode("ascii") for ch in buffer["channels"]],
+        }
+
+    def op_audio_levels(self, args):
+        """Every audio output's peak over its recent samples, and a fingerprint of them.
+
+        Two calls a moment apart tell a running output (fingerprint changes) from one whose buffer
+        is left over from before it stopped being processed (fingerprint stays).
+        """
+        levels = []
+        for path in bespoke.get_modules():
+            found = self.find_module(path)
+            if found.get_type() in INTERNAL_TYPES:
+                continue
+            for source in found.get_cable_sources():
+                if source["type"] != "audio":
+                    continue
+                try:
+                    channels = found.get_audio_buffer(source["index"])["channels"]
+                except ValueError:  # an audio output whose module keeps no history
+                    continue
+                peak = max((max(map(abs, ch)) for ch in channels if ch), default=0.0)
+                fingerprint = hash(tuple(tuple(ch) for ch in channels))
+                levels.append({"path": path, "output": source["index"], "peak": peak, "fingerprint": fingerprint})
+        return levels
 
     def op_get_module(self, args):
         return self.module_info(args["path"], "all", args.get("include_hidden", False))

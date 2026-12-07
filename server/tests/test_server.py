@@ -12,6 +12,7 @@ async def test_tools_registered():
         "set_control", "create_module", "delete_module", "rename_module", "move_module",
         "connect", "disconnect", "transport", "set_tempo", "list_module_types", "get_settings", "reload_bridge",
         "get_grid", "set_grid", "save_patch", "list_plugins", "get_plugin_parameters", "set_plugin_parameter",
+        "probe_audio",
     } <= names
 
 

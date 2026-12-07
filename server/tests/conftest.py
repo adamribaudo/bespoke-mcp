@@ -21,6 +21,8 @@ STUB_PATH = MCP_DIR / "bridge_stub.py"
 SCRIPT_INDEX = 0
 SCRIPT_PREFIX = "script"  # GetMethodPrefix(): module path with "~" removed
 THIS_NAME = f"me__{SCRIPT_INDEX}"
+SAMPLE_RATE = 48000
+AUDIO_HISTORY = 4800  # samples each audio output keeps: 0.1 s, as in Bespoke
 
 
 # ---- mirror of Source/ScriptModule.cpp -------------------------------------------------------
@@ -122,6 +124,9 @@ class FakeModule:
         self.settings = {"enabled": True}
         self.grids: dict[str, list[list[float]]] = {}  # name -> values[row][col]
         self.plugin: dict | None = None  # for plugin modules: {"desc", "state"}
+        # audio output index -> function(read number) -> channels; outputs not listed are silent
+        self.audio: dict = {}
+        self.audio_reads = 0
 
     # -- the scripting API (stock calls and the scripting-api branch's additions) --
     def get_name(self):
@@ -164,6 +169,15 @@ class FakeModule:
     def get_cable_sources(self):
         kind = "modulator" if self.type == "lfo" else "audio"
         return [{"index": i, "type": kind, "targets": list(c)} for i, c in enumerate(self.cables)]
+
+    def get_audio_buffer(self, index):
+        self._source(index)
+        if self.get_cable_sources()[index]["type"] != "audio":
+            raise ValueError(f"{self.name} output {index} is not an audio output")
+        make = self.audio.get(index)
+        channels = make(self.audio_reads) if make else [[0.0] * AUDIO_HISTORY, [0.0] * AUDIO_HISTORY]
+        self.audio_reads += 1
+        return {"sample_rate": SAMPLE_RATE, "channels": channels}
 
     def _source(self, index):
         if not 0 <= index < len(self.cables):

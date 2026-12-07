@@ -99,7 +99,7 @@ share one. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in seconds (default 2
 `ping`, `dump_patch`, `list_modules`, `list_module_types`, `get_module`, `list_controls`,
 `get_control`, `set_control`, `create_module`, `delete_module`, `rename_module`, `move_module`,
 `connect`, `disconnect`, `get_settings`, `get_grid`, `set_grid`, `list_plugins`,
-`get_plugin_parameters`, `set_plugin_parameter`, `save_patch`, `transport`,
+`get_plugin_parameters`, `set_plugin_parameter`, `probe_audio`, `save_patch`, `transport`,
 `set_tempo`, `reload_bridge`, plus a `bespoke_primer` prompt. The server's instructions (the
 primer in `server/server.py`) explain paths, cable types and sequencer grids to the model.
 
@@ -111,6 +111,12 @@ about one tool go in `skills/bespoke-patching/SKILL.md`.
 sliders that differ from their default, grids as their set cells, numbered control families
 (`vel0`, `vel1`, ...) as one list, and leaves out Bespoke's own panels. `controls="all"` and
 `include_internal=True` show the rest.
+
+Audio: every audio output in `dump_patch` carries a `signal` (peak dBFS, `"silent"` or
+`"not running"`), read from the ~0.1 s each output keeps for its cable's waveform, so the model can
+see where along a chain the sound stops. `probe_audio` measures one output in more detail: peak and
+RMS per channel, clipping, DC offset, dominant frequency, spectral centroid and octave-band levels.
+The analysis runs in the server, so Bespoke only copies samples.
 
 ## Working on the bridge
 

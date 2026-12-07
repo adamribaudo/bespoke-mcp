@@ -25,7 +25,8 @@ module:
 2. Re-cable the upstream module's output to it with `replace=True`, so the signal no longer
    bypasses it.
 3. Cable it to the downstream module.
-4. `dump_patch` again and check that the path now runs through it.
+4. `dump_patch` again and check that the path now runs through it, and that its output's
+   `signal` is a level, not "silent".
 
 Only leave a module unconnected when the user asks for that, and say so.
 
@@ -36,6 +37,23 @@ Only leave a module unconnected when the user asks for that, and say so.
 - Keep a `gain` before `output`. Don't raise levels above their defaults unless asked.
 - After each change, report it in signal-path terms ("FreqEcho now sits between the filter and
   the gain, 30% wet") so the user can listen for it.
+
+## Measure, don't assume
+
+You can't hear the patch, but you can measure it. Before saying a change worked:
+
+- Probe the output the change should affect with `probe_audio`, before and after if the change
+  is about tone or level, and report what moved ("the filter's output went from −12 to −18 dBFS
+  RMS; the 4k band dropped 9 dB").
+- Use a duration of 1-2 s when the source is a sequence or drums: a short probe can fall
+  between notes and read as silent.
+- When the user says something is silent, follow the path in `dump_patch` from the source
+  towards `output` and find the first output whose `signal` is "silent" or "not running": the
+  problem is at that module or its input.
+- Treat clipping (peak at 0 dBFS) on any output as something to fix or mention, and keep
+  headroom before `output` (peaks around −6 dBFS).
+- Measurements describe the signal, not whether it sounds good: say what you measured and leave
+  taste to the user.
 
 ## Plugins
 
