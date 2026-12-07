@@ -27,7 +27,7 @@ import sys
 import bespoke
 import module
 
-VERSION = "7"
+VERSION = "11"
 IN_PORT = 9001
 REPLY_ADDR = ("127.0.0.1", 9002)
 CHUNK_BYTES = 30000
@@ -38,6 +38,7 @@ NEEDS_BUILD = (
 )
 # Bespoke's own panels and helpers, which every patch has: left out of dump_patch unless asked for
 INTERNAL_TYPES = {"", "userprefseditor"}  # "": the quick-spawn menu and save panel, which have no type
+PLUGIN_TYPES = {"plugin", "vstplugin"}  # module type of a hosted VST/VST3/AU plugin
 # a control family such as tone0..tone31 is shown as one list once it has this many members
 FAMILY_MIN = 4
 FAMILY_NAME = re.compile(r"^(.*?\D)(\d+)$")
@@ -104,6 +105,185 @@ def fold_controls(controls, skip=()):
     return folded
 
 
+NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+TEXT_SAMPLES = 201  # values probed to find the one that shows a given text
+OPTION_SAMPLES = 65  # values probed to detect a parameter's named choices
+OPTIONS_PROBE_LIMIT = 64  # get_plugin_parameters looks for named choices only when listing at most this many
+MAX_OPTIONS = 32
+
+
+def with_label(text, label):
+    """A plugin's display text with its units, e.g. "250 ms"."""
+    return f"{text} {label}" if label and not text.endswith(label) else text
+
+
+# units plugins commonly display, as (base unit, factor): "1.2 s" and "1200 ms" are the same amount
+UNITS = {"ms": ("s", 0.001), "s": ("s", 1), "sec": ("s", 1), "us": ("s", 1e-6),
+         "hz": ("hz", 1), "khz": ("hz", 1000), "db": ("db", 1), "%": ("%", 1)}
+
+
+def unit_words(text):
+    """(factor, unit) after the first number in display text, lowercased: "250 ms" gives (1, "ms"),
+    "20.0k hz" and "1k" give a factor of 1000 for the "k"."""
+    match = NUMBER.search(text)
+    words = text[match.end():].strip().lower().split() if match else []
+    factor = 1.0
+    if words and words[0] == "k":
+        factor, words = 1000.0, words[1:]
+    return factor, words[0] if words else ""
+
+
+def unit_of(text):
+    """The unit after the first number in display text: "hz" in "250 hz" and in "20.0k hz"."""
+    return unit_words(text)[1]
+
+
+def quantity(text, default_unit=""):
+    """(amount in base units, base unit) for display text such as "1.20 s", or None without a number.
+    A unitless number takes default_unit."""
+    match = NUMBER.search(text)
+    if not match:
+        return None
+    factor, unit = unit_words(text)
+    base, unit_factor = UNITS.get(unit or default_unit, (unit or default_unit, 1))
+    return float(match.group()) * factor * unit_factor, base
+
+
+def normalized(text):
+    return " ".join(text.lower().split())
+
+
+def plugin_text(found, parameter, value):
+    """What the plugin displays for a 0-1 value, with units. Asked fresh: a VST3's own current
+    text only updates once it processes audio."""
+    return with_label(found.plugin_text_for_value(parameter["index"], value), parameter["label"])
+
+
+def text_follows_setting(found, parameter):
+    """True when the plugin shows the same text at 0 and at 1. Some plugins (several VST3s) ignore
+    the value they're asked about and describe the current setting instead, which also lags a
+    moment behind a change; their ranges, options and text-to-value can't be worked out."""
+    index = parameter["index"]
+    return found.plugin_text_for_value(index, 0.0) == found.plugin_text_for_value(index, 1.0)
+
+
+def plugin_samples(found, parameter, count):
+    """[(value, raw display text)] across 0-1: every step of a stepped parameter, else count points."""
+    steps = parameter["steps"]
+    if parameter["discrete"] and 1 < steps <= 1000:
+        count = steps
+    values = [i / (count - 1) for i in range(count)]
+    return [(v, found.plugin_text_for_value(parameter["index"], v)) for v in values]
+
+
+def plugin_options(parameter, samples):
+    """The labels of a parameter that shows a few named choices (a mode, a note value), else None.
+    Plugins often don't flag such parameters as stepped, so this reads what they display."""
+    if parameter.get("values"):
+        return list(parameter["values"])
+    labels = list(dict.fromkeys(with_label(raw, parameter["label"]) for _, raw in samples))
+    if not 2 <= len(labels) <= MAX_OPTIONS:
+        return None
+    if all(NUMBER.fullmatch(raw.strip()) for _, raw in samples):
+        return None  # a coarse number, e.g. 0-10: its range says it better
+    return labels
+
+
+def plugin_parameter_entry(found, parameter, describe=None):
+    """A parameter as the model sees it. describe adds what it can be set to, its options or range:
+    "probe" also looks for named choices the plugin doesn't declare, "declared" uses only its own."""
+    value = parameter["value"]
+    entry = {
+        "index": parameter["index"],
+        "name": parameter["name"],
+        "text": plugin_text(found, parameter, value),
+        "value": compact(value),
+        "control": parameter["control"],
+    }
+    if abs(value - parameter["default"]) > 1e-4:
+        entry["default"] = compact(parameter["default"])
+    if describe and text_follows_setting(found, parameter):
+        entry["text_follows_setting"] = True
+    elif describe:
+        if describe == "probe":
+            options = plugin_options(parameter, plugin_samples(found, parameter, OPTION_SAMPLES))
+        else:
+            options = list(parameter["values"]) if parameter.get("values") else None
+        if options:
+            entry["options"] = options
+        else:
+            entry["range"] = [plugin_text(found, parameter, 0.0), plugin_text(found, parameter, 1.0)]
+            if parameter["discrete"]:
+                entry["steps"] = parameter["steps"]
+    return entry
+
+
+def plugin_value_for_text(found, parameter, wanted):
+    """The 0-1 value at which the plugin displays wanted. Plugins' own text parsing is unreliable
+    (some ignore units or return raw numbers), so this probes the plugin's display instead: a
+    named choice matches by its text, a number by bisection."""
+    index, label = parameter["index"], parameter["label"]
+    if text_follows_setting(found, parameter):
+        raise ValueError(f"{parameter['name']} only shows the text of its current setting, so it can't be "
+                         f"set by text: set a 0-1 value and check the text it shows")
+    samples = plugin_samples(found, parameter, TEXT_SAMPLES)
+    target = normalized(wanted)
+
+    hits = [i for i, (_, raw) in enumerate(samples) if target in (normalized(raw), normalized(with_label(raw, label)))]
+    if hits:
+        first = last = hits[0]
+        while last + 1 < len(samples) and last + 1 in hits:
+            last += 1
+        if parameter["discrete"] and parameter["steps"] == len(samples):
+            return samples[first][0]
+        return (samples[first][0] + samples[last][0]) / 2  # the middle of the values that show it
+
+    shown = [(v, quantity(with_label(raw, label))) for v, raw in samples]
+    display_unit = next((unit_of(with_label(raw, label)) for _, raw in samples if NUMBER.search(raw)), "")
+    wanted_quantity = quantity(wanted, display_unit)  # a bare number is in the unit the plugin shows
+    if wanted_quantity and wanted_quantity[1] not in {q[1] for _, q in shown if q}:
+        raise ValueError(f"{parameter['name']} is shown in {display_unit or 'plain numbers'}, not as {wanted!r}")
+    if wanted_quantity:
+        number = wanted_quantity[0]
+
+        def amount(v):  # what the plugin shows at v, in base units
+            q = quantity(with_label(found.plugin_text_for_value(index, v), label))
+            return q[0] if q else None
+
+        numbers = [(v, q[0] if q else None) for v, q in shown]
+        for i, ((a, fa), (b, fb)) in enumerate(zip(numbers, numbers[1:])):
+            if fa is None or fb is None or not min(fa, fb) <= number <= max(fa, fb):
+                continue
+            sign = 1 if fb >= fa else -1
+
+            def above(v, strict):  # past the target, in the direction the display runs
+                at = amount(v)
+                if at is None:
+                    return True
+                return sign * (at - number) > 0 if strict else sign * (at - number) >= 0
+
+            def edge(lo, hi, strict):  # where above() turns true, between lo (false) and hi (true)
+                if above(lo, strict):
+                    return lo
+                if not above(hi, strict):
+                    return hi
+                for _ in range(32):
+                    mid = (lo + hi) / 2
+                    lo, hi = (lo, mid) if above(mid, strict) else (mid, hi)
+                return hi
+
+            start = edge(a, b, strict=False)  # first value that shows the target (or just past it)
+            end_bound = next((v for v, f in numbers[i + 1:] if f is not None and sign * (f - number) > 0), 1.0)
+            end = edge(start, end_bound, strict=True)  # first value past it
+            return start if end <= start else (start + end) / 2
+
+    options = plugin_options(parameter, samples[:: max(1, len(samples) // OPTION_SAMPLES)])
+    if options:
+        raise ValueError(f"{parameter['name']} has no option {wanted!r} (options: {', '.join(options)})")
+    low, high = plugin_text(found, parameter, 0.0), plugin_text(found, parameter, 1.0)
+    raise ValueError(f"{parameter['name']} can't show {wanted!r}: it goes from {low} to {high}")
+
+
 def sparse_grid(grid):
     cells = [
         [col, row, compact(value)]
@@ -134,8 +314,8 @@ def reload_bridge(namespace):
 
 class Bridge:
     def __init__(self, script, in_port=IN_PORT, reply_addr=REPLY_ADDR, namespace=None):
-        if not hasattr(bespoke, "save_patch"):
-            raise RuntimeError(NEEDS_BUILD.format(missing="save_patch"))
+        if not hasattr(bespoke, "get_plugins"):
+            raise RuntimeError(NEEDS_BUILD.format(missing="get_plugins"))
         self.script = script  # the ScriptModule running the stub
         self.in_port = in_port
         self.reply_addr = reply_addr
@@ -270,10 +450,49 @@ class Bridge:
             grids = {name: g for name, g in grids.items() if g["cells"]}
         if grids:
             info["grids"] = grids
+        if info["type"] in PLUGIN_TYPES:
+            info["plugin"] = self.plugin_summary(found)
         return info
 
     def grids(self, path):
         return {g["name"]: sparse_grid(g) for g in self.find_module(path).get_grids()}
+
+    def plugin_module(self, path):
+        found = self.find_module(path)
+        if found.get_type() not in PLUGIN_TYPES:
+            raise TypeError(f"{path} is a {found.get_type()} module, not a plugin")
+        return found
+
+    @staticmethod
+    def find_parameter(parameters, wanted, path):
+        """A parameter by index, control name or (case-insensitive) parameter name."""
+        if isinstance(wanted, (int, float)) and not isinstance(wanted, bool):
+            index = int(wanted)
+            if 0 <= index < len(parameters):
+                return parameters[index]
+        else:
+            text = str(wanted)
+            for p in parameters:
+                if p["control"] == text:
+                    return p
+            for p in parameters:
+                if p["name"].lower() == text.lower():
+                    return p
+        names = ", ".join(p["name"] for p in parameters[:60])
+        raise KeyError(f"{path} has no parameter {wanted!r} (parameters: {names})")
+
+    def plugin_summary(self, found):
+        """Plugin name and state, plus the parameters that differ from their defaults, as display text."""
+        info = dict(found.get_plugin_info())
+        summary = {"plugin": info.get("name", info["title"]), "state": info["state"]}
+        changed = {
+            p["name"]: plugin_text(found, p, p["value"])
+            for p in found.get_plugin_parameters()
+            if abs(p["value"] - p["default"]) > 1e-4
+        }
+        if changed:
+            summary["changed_parameters"] = changed
+        return summary
 
     # ---- ops (name after "op_" is the request's op) -----------------------------------------
 
@@ -338,8 +557,66 @@ class Bridge:
         return self.control_detail(path)
 
     def op_create_module(self, args):
-        created = module.spawn(args["type"], float(args.get("x", 0)), float(args.get("y", 0)), args.get("name") or "")
-        return {"path": created.get_path(), "type": created.get_type()}
+        kind, name = args["type"], args.get("name") or ""
+        is_plugin = any(kind in (p["name"], p["id"]) for p in bespoke.get_plugins())
+        if is_plugin and not name:
+            name = kind  # Bespoke would call every plugin module "vstplugin"
+        created = module.spawn(kind, float(args.get("x", 0)), float(args.get("y", 0)), name)
+        result = {"path": created.get_path(), "type": created.get_type()}
+        if is_plugin:
+            result["plugin_state"] = created.get_plugin_info()["state"]
+        return result
+
+    def op_list_plugins(self, args):
+        plugins = [dict(p) for p in bespoke.get_plugins()]
+        query = (args.get("query") or "").lower()
+        if query:
+            plugins = [p for p in plugins if any(query in str(p[k]).lower() for k in ("name", "manufacturer", "category"))]
+        return plugins
+
+    def op_get_plugin_parameters(self, args):
+        """State, and parameters (filtered by a name substring) once the plugin has loaded."""
+        found = self.plugin_module(args["path"])
+        info = dict(found.get_plugin_info())
+        result = {"path": args["path"], "state": info["state"], "plugin": info.get("name", info["title"])}
+        if info["state"] != "loaded":
+            return result
+        query = (args.get("query") or "").lower()
+        parameters = [p for p in found.get_plugin_parameters() if query in p["name"].lower()]
+        describe = "probe" if len(parameters) <= OPTIONS_PROBE_LIMIT else "declared"
+        result["parameters"] = [plugin_parameter_entry(found, p, describe) for p in parameters]
+        notes = []
+        if describe != "probe":
+            notes.append(f"{len(parameters)} parameters: named choices are only listed for "
+                         f"{OPTIONS_PROBE_LIMIT} or fewer, so filter with query to see them")
+        if any(p.get("text_follows_setting") for p in result["parameters"]):
+            notes.append("parameters marked text_follows_setting show only their current setting's text, a "
+                         "moment after it changes: there is no range or option list, and they're set by 0-1 value")
+        if notes:
+            result["notes"] = notes
+        return result
+
+    def op_set_plugin_parameter(self, args):
+        """Set by value (0-1) or by the text the plugin should display, e.g. "250 ms" or "Gemini"."""
+        path = args["path"]
+        found = self.plugin_module(path)
+        if found.get_plugin_info()["state"] != "loaded":
+            raise RuntimeError(f"{path}'s plugin hasn't loaded yet")
+        parameter = self.find_parameter(list(found.get_plugin_parameters()), args["parameter"], path)
+        if args.get("text") is not None:
+            value = plugin_value_for_text(found, parameter, str(args["text"]))
+        elif args.get("value") is not None:
+            value = min(max(float(args["value"]), 0.0), 1.0)
+        else:
+            raise ValueError("give a value (0-1) or a text")
+        if not parameter["control"]:
+            raise RuntimeError(f"{path} has no control for parameter {parameter['name']!r}")
+        bespoke.set_control(f"{path}~{parameter['control']}", value)
+        updated = found.get_plugin_parameters()[parameter["index"]]
+        entry = plugin_parameter_entry(found, updated)
+        if text_follows_setting(found, updated):
+            entry["text_follows_setting"] = True  # its text is the old one until the plugin catches up
+        return entry
 
     def op_delete_module(self, args):
         self.find_module(args["path"]).delete()

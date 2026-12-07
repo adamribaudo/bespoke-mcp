@@ -2,6 +2,7 @@
 
 import base64
 import json
+import sys
 
 from bridge_client import encode_request
 from conftest import STUB_PATH, FakePatch, load_bridge, osc_to_handler_call
@@ -218,7 +219,7 @@ def test_settings(bridge):
 
 def test_reload_swaps_in_fresh_bridge(bridge):
     old = bridge.instance
-    assert result(bridge, "reload") == {"scheduled": True, "running": "7"}
+    assert result(bridge, "reload") == {"scheduled": True, "running": result(bridge, "ping")["bridge"]}
     assert bridge.instance is old  # nothing changes until Bespoke's next poll
     bridge.run_scheduled()
     assert bridge.instance is not old and old.sock.fileno() == -1
@@ -248,3 +249,116 @@ def test_lookups_draw_no_bound_module_lines(bridge):
     result(bridge, "dump_patch")
     result(bridge, "connect", {"source": "oscillator", "target": "output"})
     assert bridge.patch.bound == []
+
+
+# ---- plugins ---------------------------------------------------------------------------------
+
+def load_plugin(bridge, name="ValhallaFreqEcho"):
+    created = result(bridge, "create_module", {"type": name, "x": 0, "y": 0})
+    bridge.patch.modules[created["path"]].finish_loading()
+    return created
+
+
+def test_list_plugins(bridge):
+    assert [p["name"] for p in result(bridge, "list_plugins")] == ["ValhallaFreqEcho", "Surge XT"]
+    assert [p["name"] for p in result(bridge, "list_plugins", {"query": "delay"})] == ["ValhallaFreqEcho"]
+
+
+def test_create_plugin_is_named_after_it_and_loads_later(bridge):
+    created = result(bridge, "create_module", {"type": "ValhallaFreqEcho", "x": 1, "y": 2})
+    assert created == {"path": "ValhallaFreqEcho", "type": "plugin", "plugin_state": "loading"}
+    loading = result(bridge, "get_plugin_parameters", {"path": "ValhallaFreqEcho"})
+    assert loading["state"] == "loading" and "parameters" not in loading
+    bridge.patch.modules["ValhallaFreqEcho"].finish_loading()
+    loaded = result(bridge, "get_plugin_parameters", {"path": "ValhallaFreqEcho"})
+    assert loaded["state"] == "loaded" and loaded["plugin"] == "ValhallaFreqEcho"
+    assert loaded["parameters"][0] == {"index": 0, "name": "Mix", "text": "50 %", "value": 0.5,
+                                       "control": "paramid_mix", "range": ["0 %", "100 %"]}
+    assert loaded["parameters"][2]["options"] == ["Single", "Dual"]
+    assert loaded["parameters"][3]["options"] == ["Sine", "Triangle", "Saw"]  # not flagged stepped, found by probing
+    size = loaded["parameters"][4]
+    assert size["text_follows_setting"] is True and "range" not in size and "options" not in size
+    assert "text_follows_setting" in loaded["notes"][0]
+    named = result(bridge, "create_module", {"type": "ValhallaFreqEcho", "x": 0, "y": 0, "name": "echo"})
+    assert named["path"] == "echo"
+
+
+def test_set_plugin_parameter_by_name_value_and_text(bridge):
+    load_plugin(bridge)
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "delay", "text": "350 ms"})
+    assert out["text"] == "350 ms" and out["value"] == 0.35 and out["default"] == 0.25
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "delay", "text": "125"})
+    assert out["text"] == "125 ms"
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "paramid_mix", "value": 0.2})
+    assert out["text"] == "20 %"
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": 2, "value": 1})
+    assert out["text"] == "Dual"
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": 0, "value": 3})
+    assert out["value"] == 1 and out["text"] == "100 %"  # clamped to 0-1
+    bad = call(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "feedback", "value": 1})
+    assert bad["ok"] is False and "parameters: Mix, Delay, Mode, Shape, Size" in bad["error"]
+
+
+def test_set_plugin_parameter_by_option_text(bridge):
+    load_plugin(bridge)
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Shape", "text": "saw"})
+    assert out["text"] == "Saw" and 2 / 3 < out["value"] < 1  # inside the values that show it, not at an edge
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Mode", "text": "Dual"})
+    assert out["text"] == "Dual" and out["value"] == 1
+    bad = call(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Shape", "text": "Square"})
+    assert bad["ok"] is False and "options: Sine, Triangle, Saw" in bad["error"]
+    bad = call(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Delay", "text": "5 s"})
+    assert bad["ok"] is False and "goes from 0 ms to 1000 ms" in bad["error"]
+
+
+
+
+def test_parameter_whose_text_follows_its_setting(bridge):
+    load_plugin(bridge)
+    bad = call(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Size", "text": "30 m"})
+    assert bad["ok"] is False and "only shows the text of its current setting" in bad["error"]
+    out = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Size", "value": 0.75})
+    assert out["text_follows_setting"] is True and out["value"] == 0.75
+    mix = result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Mix", "value": 0.2})
+    assert "text_follows_setting" not in mix
+
+def test_plugin_text_search_follows_unit_changes(bridge):
+    search = sys.modules[type(bridge.instance).__module__].plugin_value_for_text
+
+    class Decay:  # shown in ms below a second, then in s, as many reverbs and delays do
+        @staticmethod
+        def plugin_text_for_value(index, value):
+            seconds = 0.01 + value * 9.99
+            return f"{seconds * 1000:.0f} ms" if seconds < 1 else f"{seconds:.2f} s"
+
+    parameter = {"index": 0, "name": "Decay", "label": "", "discrete": False, "steps": 0x7FFFFFFF, "values": []}
+    for wanted, shown in [("250 ms", "250 ms"), ("2.5 s", "2.50 s"), ("1500 ms", "1.50 s"), ("0.5s", "500 ms"), ("250", "250 ms")]:
+        assert Decay.plugin_text_for_value(0, search(Decay, parameter, wanted)) == shown, wanted
+    class Cutoff:  # thousands written with a k on the number, as in "20.0k hz"
+        @staticmethod
+        def plugin_text_for_value(index, value):
+            hz = 20 * 1000 ** value
+            return f"{hz:.0f} hz" if hz < 1000 else f"{hz / 1000:.1f}k hz"
+
+    for wanted, shown in [("1 kHz", "1.0k hz"), ("1k", "1.0k hz"), ("440 Hz", "440 hz"), ("2.5k hz", "2.5k hz")]:
+        assert Cutoff.plugin_text_for_value(0, search(Cutoff, parameter, wanted)) == shown, wanted
+    for wanted, error in [("5 Hz", "shown in ms"), ("20 s", "goes from 10 ms to 10.00 s")]:
+        try:
+            search(Decay, parameter, wanted)
+        except ValueError as e:
+            assert error in str(e)
+        else:
+            raise AssertionError(f"{wanted} should fail")
+
+def test_dump_shows_plugin_and_changed_parameters(bridge):
+    load_plugin(bridge)
+    result(bridge, "set_plugin_parameter", {"path": "ValhallaFreqEcho", "parameter": "Delay", "text": "500 ms"})
+    entry = next(m for m in result(bridge, "dump_patch")["modules"] if m["path"] == "ValhallaFreqEcho")
+    assert entry["plugin"] == {"plugin": "ValhallaFreqEcho", "state": "loaded", "changed_parameters": {"Delay": "500 ms"}}
+    assert "controls" not in entry  # parameter sliders are hidden; vol is at its default
+
+
+def test_plugin_ops_refuse_other_modules(bridge):
+    bridge.patch.add("oscillator")
+    answer = call(bridge, "get_plugin_parameters", {"path": "oscillator"})
+    assert answer["ok"] is False and "not a plugin" in answer["error"]

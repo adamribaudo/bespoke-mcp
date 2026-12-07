@@ -8,8 +8,8 @@ tweak a few known controls, not for a tool that has to discover and edit an arbi
 This page lists what the bridge needed that stock Bespoke's scripting API doesn't offer, and the
 additions that provide it. They live on the
 [`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api),
-written to be proposed upstream: three files, almost all of it in
-`Source/ScriptModule_PythonInterface.i` (+353 / −4 lines). Existing calls keep their behaviour.
+written to be proposed upstream: five files, almost all of it in
+`Source/ScriptModule_PythonInterface.i` (+483 / −4 lines in all). Existing calls keep their behaviour.
 
 ## Summary
 
@@ -20,6 +20,7 @@ written to be proposed upstream: three files, almost all of it in
 | [Cables](#cables) | Targets flattened across outputs; one cable per output; a cable can't be removed, and a mistyped target silently cuts the signal | `get_cable_sources`, `add_cable`, `remove_cable`, `clear_cables` |
 | [Grids](#grids) | Step calls for four sequencer types | `get_grids`, `set_grid_cell` for any module |
 | [Saving](#saving) | None | `save_patch` |
+| [Plugins](#plugins) | Can't load a plugin, list installed ones, or see a plugin's parameters | `get_plugins`, plugin names in `module.spawn`, `get_plugin_info`, `get_plugin_parameters`, `plugin_text_for_value` |
 
 On the test patch below, these took `dump_patch` (the bridge's view of the whole patch) from about
 2,700 tokens, without the sequencer pattern, to about 530 tokens, with it.
@@ -127,6 +128,46 @@ and the model can write patterns through one tool for any grid-based module.
 goes in the savestate folder). The save is queued and written on the next update, the same way
 the menu saves. Supporting change: `ModularSynth::SaveState(file, autosave)` and
 `IsCurrentSaveStateATemplate()` move from private to public.
+
+## Plugins
+
+VST, VST3 and AU plugins are how most people get effects and instruments beyond Bespoke's own,
+so a tool building patches has to be able to use them.
+
+**Stock:**
+
+- Plugins aren't module types. The spawn menu lists them from Bespoke's plugin scan, but
+  `module.create` and `get_module_types` only know module types, and there is no call that
+  lists the scanned plugins.
+- Which plugin a `plugin` module hosts is a saved setting (`pluginId`), not a control, so a
+  script can't load one into a module either.
+- A plugin's parameters only become controls once someone picks them from the module's
+  "show parameter" list or moves them in the plugin's own window. Until then a script can't see
+  their names, values or display text. The `vstplugin` script module offers MIDI messages only.
+
+**Added:**
+
+- `bespoke.get_plugins()` → `[{name, format, manufacturer, category, version, instrument, id}]`.
+- `module.spawn()` also accepts a plugin's name or id, and spawns it the way the menu does.
+- On plugin modules: `get_plugin_info()` (load state, since plugins load asynchronously, plus
+  name, format and parameter count), `get_plugin_parameters()` (each parameter's name, 0-1 value,
+  the plugin's display text and units, default, steps or option labels, and the name of its
+  slider) and `plugin_text_for_value(index, value)`, what the plugin would display at a 0-1
+  value.
+- Supporting change: `VSTPlugin::IsPluginLoading()` and `GetParameterControlName()`.
+
+Setting a parameter needs no new call: asking for its slider by name creates it, so the existing
+`set_control("<module>~<control>", value)` works, and so do modulation cables to it.
+
+Why text for a value, and not the reverse: plugins implement their own text parsing
+(`getValueForText`) unevenly. ValhallaFreqEcho returned `250` for `"250 ms"`, which clamped to
+the maximum, and VST3 plugins don't update their current display text until they process
+audio. Every plugin can render text for a value, though, so the bridge finds the value for a
+text by probing: matching option labels, or bisecting on the displayed number. This also turns
+up the named choices of parameters that plugins don't declare as stepped.
+
+**What it enables:** "add ValhallaFreqEcho after the filter and set the delay to 250 ms" works
+end to end, and the dump shows each plugin and which of its parameters were changed.
 
 ## Measured effect
 

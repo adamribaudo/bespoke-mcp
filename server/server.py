@@ -7,6 +7,9 @@ Run with:  uv --directory server run server.py
 
 from __future__ import annotations
 
+import asyncio
+import os
+import time
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -47,12 +50,30 @@ replaces the step's note. Its "velocitygrid" has one row: velocity 0-1 per step.
 count is the "length" control; the hidden tone# controls name each step's pitch (list_controls
 with include_hidden). Write patterns with set_grid (clear=True to start from empty).
 
+Plugins: VST/VST3/AU plugins that Bespoke has scanned are hosted in plugin modules.
+list_plugins finds them; create_module accepts a plugin's name and makes a module named after
+it, which takes audio in and sends audio out like an effect (or plays notes, for instruments).
+A plugin loads a moment after the module appears. Its parameters are not ordinary controls:
+read them with get_plugin_parameters (each has a 0-1 value, the plugin's display text such as
+"250 ms", and either its "options" or its "range" as display text) and set them with
+set_plugin_parameter, by name. Prefer text to raw values: the 0-1 scale is rarely linear, and
+text such as "250 ms", "1.5 s", "-6 dB" or an option label lands exactly where the plugin shows
+it. Many plugins don't flag choice parameters (modes, note values) as stepped; their "options"
+list what they show. Some plugins only report the text of a parameter's current setting
+(marked text_follows_setting): those have no range or options and are set by 0-1 value,
+checking the text each set returns; notes on that plugin, if you have them, may list values. A plugin's names for things can differ from its own UI, so set what
+get_plugin_parameters lists. To modulate a parameter, cable to "<module>~<control>" using its
+"control" name. dump_patch shows a plugin's name and the parameters changed from defaults.
+
 Workflow: ping (checks Bespoke is reachable), dump_patch to see what exists, list_module_types to
 find a type, then create, connect and set controls. list_controls gives each control's type,
 range, current display value and, for dropdowns, the option labels; set_control accepts a number
 or an option label. Values are in the control's own units (Hz, seconds, 0-1 levels). Changes are
 live but not saved: save_patch writes the patch file when the user wants to keep them.
 """
+
+TEXT_SETTLE = 0.15  # seconds for a plugin whose text follows its setting to show a new value
+PLUGIN_LOAD_WAIT = float(os.environ.get("BESPOKE_MCP_PLUGIN_WAIT", "10"))  # seconds to wait for a plugin to load
 
 mcp = MCPServer("bespoke", instructions=PRIMER)
 bridge = BridgeClient()
@@ -130,7 +151,7 @@ async def set_control(path: str, value: float | str) -> dict:
 
 @mcp.tool()
 async def create_module(type: str, x: float, y: float, name: str | None = None) -> dict:
-    """Create a module (or an effect, inside an effectchain) at canvas x, y. Returns its path."""
+    """Create a module at canvas x, y: a module type, an effect (made inside an effectchain) or a plugin name from list_plugins. Returns its path."""
     return await _call("create_module", type=type, x=x, y=y, name=name)
 
 
@@ -180,6 +201,48 @@ async def get_grid(module: str, grid: str | None = None) -> dict:
 async def set_grid(module: str, grid: str, cells: list[list[float]], clear: bool = False) -> dict:
     """Set grid cells, each [col, row, value] (value 0 clears a cell). clear=True empties the grid first. Returns the grid."""
     return await _call("set_grid", path=module, grid=grid, cells=cells, clear=clear)
+
+
+@mcp.tool()
+async def list_plugins(query: str | None = None) -> list:
+    """Plugins Bespoke has scanned (name, format, manufacturer, category, instrument). query filters by name, maker or category."""
+    return await _call("list_plugins", query=query)
+
+
+@mcp.tool()
+async def get_plugin_parameters(module: str, query: str | None = None) -> dict:
+    """A plugin module's parameters: name, display text, 0-1 value, control name, and what it can be set to: "options" (labels) or "range" (display text at 0 and 1).
+
+    Waits for the plugin to finish loading. query filters parameters by a name substring; with more
+    than 64 parameters, only declared options are listed, so filter to see the rest.
+    """
+    deadline = time.monotonic() + PLUGIN_LOAD_WAIT
+    while True:
+        result = await _call("get_plugin_parameters", path=module, query=query)
+        if result.get("state") != "loading" or time.monotonic() > deadline:
+            return result
+        await asyncio.sleep(0.25)
+
+
+@mcp.tool()
+async def set_plugin_parameter(module: str, parameter: str | int, value: float | None = None, text: str | None = None) -> dict:
+    """Set a plugin parameter, found by name, control name or index.
+
+    text is what the plugin should display: an option label ("Gemini") or a number with or without
+    its unit ("250 ms", "1.5 s", "-6"); ms/s and Hz/kHz convert. value sets the raw 0-1 value
+    (clamped). Returns the parameter as the plugin now displays it; an impossible text fails
+    with the parameter's options or range. Parameters marked text_follows_setting can't be set by
+    text: set a value and check the text it returns.
+    """
+    result = await _call("set_plugin_parameter", path=module, parameter=parameter, value=value, text=text)
+    if isinstance(result, dict) and result.get("text_follows_setting"):
+        # The plugin shows the new value's text a moment later: read it then
+        await asyncio.sleep(TEXT_SETTLE)
+        fresh = await _call("get_plugin_parameters", path=module, query=result["name"])
+        for entry in fresh.get("parameters", []):
+            if entry["index"] == result["index"]:
+                result["text"] = entry["text"]
+    return result
 
 
 @mcp.tool()

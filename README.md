@@ -17,7 +17,7 @@ Bespoke's Python scripting API.
 
 The bridge needs additions to Bespoke's scripting API that the released Bespoke doesn't have yet:
 control metadata and defaults, typed cable sources that can hold several cables, spawning any
-module type (effects included), grid access and saving. They live on the
+module type (effects included), grid access, saving and hosting plugins. They live on the
 [`scripting-api` branch of adamribaudo/BespokeSynth](https://github.com/adamribaudo/BespokeSynth/tree/scripting-api)
 and are intended for upstream; [docs/scripting-api.md](docs/scripting-api.md) explains each one
 and what stock Bespoke can't do without it. On a stock Bespoke the bridge refuses to start, and
@@ -36,8 +36,9 @@ scripts\run-bespoke-dev.cmd [patch.bsk]
 
 The checkout defaults to `%BESPOKE_SRC%`, else a `BespokeSynth` folder next to this repo. Needs VS
 2022 with the C++ workload and python.org Python 3.12. Windows Smart App Control must be off: it
-blocks unsigned executables built locally, including JUCE's build helper. Close Bespoke before
-rebuilding, since the linker can't replace a running exe.
+blocks unsigned executables built locally, including JUCE's build helper. You can rebuild while
+Bespoke is open: `run-bespoke-dev.cmd` runs a copy of the build from `build\run`, refreshed on
+each launch, so close and reopen Bespoke to pick up a new build.
 
 `run-bespoke-dev.cmd` starts the build with its own prefs file
 (`Documents\BespokeSynth\userprefs-dev.json`), so an installed Bespoke's settings stay untouched.
@@ -77,6 +78,16 @@ You also need Python 3.10+ and [uv](https://docs.astral.sh/uv/).
      "args": ["--directory", "/path/to/bespoke-mcp/server", "run", "server.py"]}}}
    ```
 
+5. Optional, for Claude Code: link the `bespoke-patching` skill (patch-building habits that aren't
+   about any one tool) into your skills folder, so it updates with this repo:
+
+   ```
+   # Windows (PowerShell)
+   New-Item -ItemType Junction -Path "$env:USERPROFILE\.claude\skills\bespoke-patching" -Target "$PWD\skills\bespoke-patching"
+   # macOS / Linux
+   ln -s "$PWD/skills/bespoke-patching" ~/.claude/skills/bespoke-patching
+   ```
+
 Ports: `BESPOKE_MCP_BRIDGE_PORT` and `BESPOKE_MCP_REPLY_PORT` on the server side, `IN_PORT` and
 `REPLY_ADDR` in `bridge/bespoke_mcp_bridge.py`. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in
 seconds (default 2).
@@ -85,9 +96,14 @@ seconds (default 2).
 
 `ping`, `dump_patch`, `list_modules`, `list_module_types`, `get_module`, `list_controls`,
 `get_control`, `set_control`, `create_module`, `delete_module`, `rename_module`, `move_module`,
-`connect`, `disconnect`, `get_settings`, `get_grid`, `set_grid`, `save_patch`, `transport`,
+`connect`, `disconnect`, `get_settings`, `get_grid`, `set_grid`, `list_plugins`,
+`get_plugin_parameters`, `set_plugin_parameter`, `save_patch`, `transport`,
 `set_tempo`, `reload_bridge`, plus a `bespoke_primer` prompt. The server's instructions (the
 primer in `server/server.py`) explain paths, cable types and sequencer grids to the model.
+
+Where guidance goes: how a tool or a Bespoke concept works goes in the tool's description or the
+primer in `server/server.py`, which every MCP client sees; habits for building patches that aren't
+about one tool go in `skills/bespoke-patching/SKILL.md`.
 
 `dump_patch` is kept small for the model's context: by default it shows only connected outputs,
 sliders that differ from their default, grids as their set cells, numbered control families

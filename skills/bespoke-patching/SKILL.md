@@ -1,0 +1,85 @@
+---
+name: bespoke-patching
+description: How to build and change Bespoke Synth patches with the bespoke MCP server - reading the signal path, splicing modules into a chain, adding plugin effects, keeping levels safe, checking the result. Use when asked to build, extend, rewire or tweak a Bespoke patch.
+---
+
+# Building Bespoke patches
+
+The bespoke MCP server's primer and tool descriptions say how each tool works. This skill is about
+how to go about a patch: habits that hold whichever tools are involved. Add to it when a session
+turns up a lesson of that kind (lessons about one tool go in that tool's description instead).
+
+## Start from what's there
+
+Call `dump_patch` first and trace the audio path from the note source to `output`, e.g.
+notesequencer → oscillator → filter → gain → output. Name the modules on that path in your plan,
+so every change is placed relative to it.
+
+## "Add X to the chain" means splice it in
+
+A module that is created but not cabled is silent: the user hears no change and wonders where it
+went. When asked to add something "after", "before", "in the chain" or "alongside" an existing
+module:
+
+1. Create it on the canvas between its neighbours (move modules to make room if needed).
+2. Re-cable the upstream module's output to it with `replace=True`, so the signal no longer
+   bypasses it.
+3. Cable it to the downstream module.
+4. `dump_patch` again and check that the path now runs through it.
+
+Only leave a module unconnected when the user asks for that, and say so.
+
+## Change one thing at a time, at safe levels
+
+- Effects with feedback (delays, frequency shifters, long reverbs) and high filter resonance can
+  run away. Start with moderate feedback and mix, and raise them in steps.
+- Keep a `gain` before `output`. Don't raise levels above their defaults unless asked.
+- After each change, report it in signal-path terms ("FreqEcho now sits between the filter and
+  the gain, 30% wet") so the user can listen for it.
+
+## Plugins
+
+- Read `get_plugin_parameters` before setting anything, and set by display text ("250 ms",
+  an option label) rather than raw 0-1 values.
+- Plugin windows can't be opened through the tools; if the user wants to see the plugin's own
+  UI, tell them to open it from the module.
+
+### Plugin notes
+
+Some plugins don't say what their values mean: their parameters are marked
+`text_follows_setting`, with no range or options, and can only be set by 0-1 value. Notes on
+those plugins (and on any other plugin quirk worth knowing) live in `plugins/` next to this file,
+one per plugin, named `<manufacturer>-<plugin name>.md` in lowercase with hyphens, e.g.
+`plugins/valhalla-dsp-valhallasupermassive.md`.
+
+- Before setting a plugin's parameters, look for its note. Use the values it lists, then check
+  the text `set_plugin_parameter` returns. If the plugin's version (from `list_plugins`) differs
+  from the one the note was measured on, the values are probably still right, but check the text.
+- No note for a plugin marked `text_follows_setting`? Offer to measure it and write one (below)
+  before guessing values on the user's instance.
+
+### Writing a plugin note
+
+Measure on scratch copies, never on the user's instance: nothing in their patch should move.
+
+1. Create several copies of the plugin, unconnected and away from the patch (unconnected
+   modules are silent), e.g. 12 named `scratch0`…`scratch11`.
+2. Give each copy a different value for each parameter you're measuring, all in one batch (copy
+   i gets i/11, say). The replies to these sets are unreliable: such plugins report the old
+   text for a moment.
+3. Read every copy at once with `dump_patch`: each plugin's `changed_parameters` shows the
+   text for its values (parameters left at their default aren't listed).
+4. Refine where needed: choices need a value inside every option (sample more finely until
+   each name shows up), and curves need enough points to interpolate.
+5. Watch for parameters whose text depends on another (a delay time shown in ms only in its
+   "ms" sync mode); measure those with the other parameter fixed, and say so in the note.
+6. Delete the copies.
+
+A note gives the plugin, manufacturer, format, the version measured and the date, a line on how
+it behaves, then per parameter (with its control name): the options and a value inside each,
+or the text at enough values to interpolate, and the default. Keep prose for what a table can't
+hold, such as dependencies between parameters or parameters better left alone.
+
+## Saving
+
+Changes are live but unsaved. Call `save_patch` only when the user asks to keep the patch.

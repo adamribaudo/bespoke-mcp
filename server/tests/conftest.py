@@ -95,6 +95,23 @@ MODULE_TYPES = [
     {"name": "effectchain", "category": "audio", "effect": False, "experimental": False},
     {"name": "biquad", "category": "audio", "effect": True, "experimental": False},
 ]
+PLUGINS = [
+    {"name": "ValhallaFreqEcho", "format": "VST3", "manufacturer": "Valhalla DSP, LLC", "category": "Fx|Delay",
+     "version": "1.2.0", "instrument": False, "id": "VST3-ValhallaFreqEcho-1"},
+    {"name": "Surge XT", "format": "VST3", "manufacturer": "Surge Synth Team", "category": "Instrument|Synth",
+     "version": "1.3.0", "instrument": True, "id": "VST3-Surge XT-2"},
+]
+# name, default, label, text(value) for the fake plugin's parameters. "Mode" is stepped; "Shape"
+# shows named choices without saying it's stepped, as many plugins do; "Size" ignores the value it's
+# asked about and shows its current setting, as some VST3s do
+PLUGIN_PARAMS = [
+    ("Mix", 0.5, "%", lambda v: f"{v * 100:.0f}"),
+    ("Delay", 0.25, "ms", lambda v: f"{v * 1000:.0f}"),
+    ("Mode", 0.0, "", lambda v: ["Single", "Dual"][int(round(v))]),
+    ("Shape", 0.0, "", lambda v: ["Sine", "Triangle", "Saw"][min(int(v * 3), 2)]),
+    ("Size", 0.5, "m", lambda v: f"{v * 40:.1f}"),
+]
+FOLLOWS_SETTING = {"Size"}
 RADIO_OPTIONS = [{"label": "lp", "value": 1}, {"label": "hp", "value": 2}, {"label": "bp", "value": 3}]
 
 
@@ -104,6 +121,7 @@ class FakeModule:
         self.cables: list[list[str]] = [[] for _ in range(outputs)]
         self.settings = {"enabled": True}
         self.grids: dict[str, list[list[float]]] = {}  # name -> values[row][col]
+        self.plugin: dict | None = None  # for plugin modules: {"desc", "state"}
 
     # -- the scripting API (stock calls and the scripting-api branch's additions) --
     def get_name(self):
@@ -170,6 +188,48 @@ class FakeModule:
 
     def get_settings(self):
         return dict(self.settings)
+
+    def _require_plugin(self):
+        if self.plugin is None:
+            raise TypeError(f"{self.name} is not a plugin module")
+
+    def get_plugin_info(self):
+        self._require_plugin()
+        info = {"state": self.plugin["state"], "title": "VST3: " + self.plugin["desc"]["name"]}
+        if self.plugin["state"] == "loaded":
+            info.update(self.plugin["desc"], parameter_count=len(PLUGIN_PARAMS))
+        return info
+
+    def get_plugin_parameters(self):
+        self._require_plugin()
+        if self.plugin["state"] != "loaded":
+            return []
+        result = []
+        for i, (name, default, label, text) in enumerate(PLUGIN_PARAMS):
+            value = self.patch.controls[f"{self.name}~paramid_{name.lower()}"]
+            entry = {"index": i, "control": f"paramid_{name.lower()}", "name": name, "value": value,
+                     "text": text(value), "label": label, "default": default, "discrete": name == "Mode",
+                     "steps": 2 if name == "Mode" else 0x7FFFFFFF, "automatable": True}
+            if name == "Mode":
+                entry["values"] = ["Single", "Dual"]
+            result.append(entry)
+        return result
+
+    def plugin_text_for_value(self, index, value):
+        self._require_plugin()
+        name, _, _, text = PLUGIN_PARAMS[index]
+        if name in FOLLOWS_SETTING:
+            value = self.patch.controls[f"{self.name}~paramid_{name.lower()}"]
+        return text(min(max(value, 0.0), 1.0))
+
+    def finish_loading(self):
+        """What VSTPlugin::OnPluginCreated does a moment after spawning."""
+        self.plugin["state"] = "loaded"
+        for name, default, _, _ in PLUGIN_PARAMS:
+            path = f"{self.name}~paramid_{name.lower()}"
+            self.patch.controls[path] = default
+            self.patch.defaults[path] = default
+            self.patch.hidden.add(path)  # parameter sliders aren't shown until asked for
 
     def get_grids(self):
         return [{"name": n, "cols": len(v[0]), "rows": len(v), "values": [list(r) for r in v]} for n, v in self.grids.items()]
@@ -258,8 +318,13 @@ class FakePatch:
 
     def spawn(self, type_name, x, y, name=""):
         known = {t["name"]: t for t in MODULE_TYPES}
+        known.update({p["name"]: {"plugin": True} for p in PLUGINS})
         if type_name not in known:
             raise ValueError(f"unknown module type '{type_name}'")
+        if known[type_name].get("plugin"):
+            mod = self.add("plugin", x, y, controls={"vol": 1.0}, name=name or "vstplugin")
+            mod.plugin = {"desc": next(p for p in PLUGINS if p["name"] == type_name), "state": "loading"}
+            return mod
         if known[type_name]["effect"]:
             chain = self.add("effectchain", x, y, controls={"volume": 1.0}, name=name or None)
             for key, (value, kind, lo, hi) in EFFECTS[type_name].items():
@@ -298,6 +363,7 @@ class FakePatch:
             api.set_control = self.set_control
             api.set_control_label = self.set_control_label
             api.save_patch = self.save_patch
+            api.get_plugins = lambda: [dict(p) for p in PLUGINS]
         return api
 
     def module_api(self):
