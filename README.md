@@ -48,6 +48,14 @@ this repo, or point `%BESPOKE_ASIO_SDK%` at it, and rebuild. The SDK is dual-lic
 option fits Bespoke's GPLv3. Without it the build has no ASIO; use Windows Audio, at the sample
 rate your device is set to in Windows sound settings.
 
+`scripts\run-bespoke-headless.cmd <port> [patch.bsk]` starts an extra, silent Bespoke beside any
+others: no audio device (nothing plays, MIDI input is ignored), its bridge on `<port>`, its own
+prefs (`userprefs-headless.json`) and its own copy of the build. It is for building and editing
+patches; a server reaches it with `BESPOKE_MCP_BRIDGE_PORT=<port>`. Without a patch it opens
+`savestate\mcp headless.bsk`: save a patch whose script module runs `mcp_bridge.py` under that
+name once, and each launch starts with the bridge listening. Running with no audio device needs
+the fork's `no-audio-device` branch; on other builds Bespoke stops with an audio error.
+
 On macOS and Linux, build the same branch by following Bespoke's own build instructions.
 
 ## Set up
