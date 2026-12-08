@@ -91,8 +91,11 @@ You also need Python 3.10+ and [uv](https://docs.astral.sh/uv/).
    ln -s "$PWD/skills/bespoke-patching" ~/.claude/skills/bespoke-patching
    ```
 
-Ports: the bridge listens on `IN_PORT` (9001) in `bridge/bespoke_mcp_bridge.py`, which the server
-reaches through `BESPOKE_MCP_BRIDGE_PORT`. Each server receives replies on a port the OS picks and
+Ports: the bridge listens on port 9001, or on `BESPOKE_MCP_BRIDGE_PORT` when that is set in
+Bespoke's environment; the server reaches it through the same variable in its own. To run a second
+Bespoke, start it with `BESPOKE_MCP_BRIDGE_PORT` set to another port and give a second server the
+same value. A bridge refuses a port another program already listens on, since Bespoke's sockets
+would otherwise share it and requests would go to either one. Each server receives replies on a port the OS picks and
 names it in every request, so several Claude sessions, each with its own server, can drive one
 Bespoke at once. Set `BESPOKE_MCP_REPLY_PORT` only if you need a fixed reply port; two servers can't
 share one. `BESPOKE_MCP_TIMEOUT` sets the per-call timeout in seconds (default 2).

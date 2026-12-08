@@ -536,11 +536,18 @@ class LoadedBridge:
             exec(fix_up_code(method), self.ns)
 
 
-def load_bridge(patch: FakePatch, monkeypatch) -> LoadedBridge:
+def load_bridge(patch: FakePatch, monkeypatch, port: int | None = None) -> LoadedBridge:
+    """Run the stub as Bespoke does. The bridge listens on port, else a free one, so tests don't
+    trip over a Bespoke running on this machine."""
     monkeypatch.setitem(sys.modules, "bespoke", patch.bespoke_api())
     monkeypatch.setitem(sys.modules, "module", patch.module_api())
     monkeypatch.setitem(sys.modules, "midicontroller", patch.midicontroller_api())
-    namespace = {THIS_NAME: patch.me_api()}
+    monkeypatch.setenv("BESPOKE_MCP_BRIDGE_PORT", str(port or free_udp_port()))
+    # Bespoke runs every script in __main__, which the bridge reads for the script module's me__ name
+    main = types.ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    namespace = vars(main)
+    namespace[THIS_NAME] = patch.me_api()
     stub = STUB_PATH.read_text(encoding="utf-8").replace("__MCP_DIR__", str(MCP_DIR))
     code = instrument(stub)
     namespace["__stub_code__"] = code

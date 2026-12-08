@@ -1,11 +1,14 @@
 """The bridge script, run as Bespoke would run it, against a fake patch."""
 
 import base64
+import importlib
 import json
+import socket
 import sys
 
+import pytest
 from bridge_client import encode_request
-from conftest import STUB_PATH, FakePatch, load_bridge, osc_to_handler_call
+from conftest import STUB_PATH, FakePatch, free_udp_port, load_bridge, osc_to_handler_call
 from pythonosc.osc_message import OscMessage
 
 
@@ -33,8 +36,43 @@ def result(bridge, op, args=None):
 # ---- both builds -----------------------------------------------------------------------------
 
 def test_bridge_starts_listening(bridge):
-    assert bridge.patch.osc_port == 9001
-    assert any("listening" in line for line in bridge.patch.output)
+    assert bridge.patch.osc_port == bridge.instance.in_port
+    assert any(f"listening on OSC port {bridge.instance.in_port}" in line for line in bridge.patch.output)
+
+
+def test_bridge_port_comes_from_the_environment(patch, monkeypatch):
+    port = free_udp_port()
+    loaded = load_bridge(patch, monkeypatch, port)
+    assert patch.osc_port == port
+    loaded.instance.close()
+
+
+def test_bridge_port_defaults_to_9001(bridge, monkeypatch):
+    import bespoke_mcp_bridge
+
+    monkeypatch.delenv("BESPOKE_MCP_BRIDGE_PORT")
+    assert importlib.reload(bespoke_mcp_bridge).IN_PORT == 9001
+
+
+def held(port):
+    """A socket on port, as another Bespoke's bridge would hold it."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("", port))
+    return s
+
+
+def test_bridge_refuses_a_port_in_use(patch, monkeypatch):
+    port = free_udp_port()
+    with held(port), pytest.raises(RuntimeError, match=f"OSC port {port} is in use.*BESPOKE_MCP_BRIDGE_PORT"):
+        load_bridge(patch, monkeypatch, port)
+    assert patch.osc_port is None
+
+
+def test_rerunning_the_script_keeps_its_port(bridge):
+    port = bridge.instance.in_port
+    with held(port):  # what Bespoke's own socket does while the script module listens
+        exec(bridge.ns["__stub_code__"], bridge.ns)
+    assert bridge.patch.osc_port == port
 
 
 def test_ping_reports_version(bridge):
@@ -242,7 +280,9 @@ def test_reload_swaps_in_fresh_bridge(bridge):
     old = bridge.instance
     assert result(bridge, "reload") == {"scheduled": True, "running": result(bridge, "ping")["bridge"]}
     assert bridge.instance is old  # nothing changes until Bespoke's next poll
-    bridge.run_scheduled()
+    with held(old.in_port):  # the script module keeps listening while the new bridge starts
+        bridge.run_scheduled()
+    assert not any("reload failed" in line for line in bridge.patch.output)
     assert bridge.instance is not old and old.sock.fileno() == -1
     assert bridge.instance.in_port == old.in_port
     assert result(bridge, "ping")["bridge"]

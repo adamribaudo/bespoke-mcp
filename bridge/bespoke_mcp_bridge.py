@@ -22,6 +22,7 @@ import base64
 import importlib
 import json
 import math
+import os
 import re
 import socket
 import sys
@@ -30,8 +31,10 @@ import bespoke
 import midicontroller
 import module
 
-VERSION = "17"
-IN_PORT = 9001
+VERSION = "18"
+# the port this Bespoke listens on; a second Bespoke needs its own, set in its environment before it
+# starts. The server reaches it through the same variable.
+IN_PORT = int(os.environ.get("BESPOKE_MCP_BRIDGE_PORT", "9001"))
 REPLY_HOST = "127.0.0.1"
 REPLY_PORT = 9002  # for requests that don't name their reply_port
 CHUNK_BYTES = 30000
@@ -330,13 +333,28 @@ def reload_bridge(namespace):
     new.start()
 
 
+def check_port_free(port):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind(("", port))
+    except OSError:
+        raise RuntimeError(
+            f"OSC port {port} is in use, likely by another Bespoke running the mcp bridge. Start this "
+            f"Bespoke with BESPOKE_MCP_BRIDGE_PORT set to a free port, and give its MCP server the same."
+        ) from None
+    finally:
+        probe.close()
+
+
 def successor(old, namespace):
     """This version's bridge, to replace the running one (old) on reload.
 
     The running version's reload_bridge calls this after re-importing, so the new code builds its
     own Bridge however its constructor looks now. Keep this function's name and arguments.
     """
-    return Bridge(old.script, old.in_port, namespace=namespace)
+    new = Bridge(old.script, old.in_port, namespace=namespace)
+    new.holds_port = True  # the old bridge listened there from this same script module
+    return new
 
 
 class Bridge:
@@ -350,13 +368,22 @@ class Bridge:
         # the stub's globals: Bespoke runs every script in __main__
         self.namespace = vars(__main__) if namespace is None else namespace
         self._script_index = None
+        self.holds_port = False  # whether this script module already listens on in_port
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.ops = {name[3:]: getattr(self, name) for name in dir(self) if name.startswith("op_")}
 
     # ---- lifecycle --------------------------------------------------------------------------
 
     def start(self):
+        # Bespoke's OSC sockets allow address reuse, so a second Bespoke binding a port the first is
+        # listening on succeeds and quietly takes over its requests: refuse a port held by anyone
+        # but this script module (which keeps its port across reruns and reloads).
+        owners = self.namespace.setdefault("_mcp_bridge_ports", {})
+        mine = self.script_index()
+        if not self.holds_port and (mine is None or owners.get(self.in_port) != mine):
+            check_port_free(self.in_port)
         self.script.connect_osc_input(self.in_port)
+        owners[self.in_port] = mine
         self.script.output(f"mcp bridge {VERSION} listening on OSC port {self.in_port}")
 
     def close(self):
