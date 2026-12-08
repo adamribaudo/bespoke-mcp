@@ -42,8 +42,11 @@ each launch, so close and reopen Bespoke to pick up a new build.
 
 `run-bespoke-dev.cmd` starts the build with its own prefs file
 (`Documents\BespokeSynth\userprefs-dev.json`), so an installed Bespoke's settings stay untouched.
-A local build has no ASIO (that needs Steinberg's SDK); use Windows Audio, at the sample rate your
-device is set to in Windows sound settings.
+For ASIO (low-latency input from an audio interface), unzip Steinberg's
+[ASIO SDK](https://www.steinberg.net/asiosdk) so its `common` folder is at `asiosdk\common` next to
+this repo, or point `%BESPOKE_ASIO_SDK%` at it, and rebuild. The SDK is dual-licensed and its GPLv3
+option fits Bespoke's GPLv3. Without it the build has no ASIO; use Windows Audio, at the sample
+rate your device is set to in Windows sound settings.
 
 On macOS and Linux, build the same branch by following Bespoke's own build instructions.
 
